@@ -71,9 +71,16 @@ export const counts = { pageCommits: 0, sceneCommits: 0, storeWrites: 0 }
 /** How long the averages run over, and how long a worst frame is remembered, in milliseconds. */
 const WINDOW = { frames: 120, worstMs: 5000 }
 
-/** The end of a frame: each step's time for it goes into its running average and its worst. */
-export function endFrame(now: number) {
+/**
+ * The end of a frame: each step's time for it goes into its running average and its worst.
+ * `counts` false: thrown away instead (the first frame back from a hidden tab or a pause, which does a long gap's catching up).
+ */
+export function endFrame(now: number, counts = true) {
   for (const totals of steps.values()) {
+    if (!counts) {
+      totals.now = 0
+      continue
+    }
     // A running average over about the last `WINDOW.frames` frames.
     totals.frames = Math.min(WINDOW.frames, totals.frames + 1)
     totals.sum += (totals.now - totals.sum) / totals.frames

@@ -414,6 +414,28 @@ const PERSON_SPACING = 0.6
  * first, or this would bulldoze things along the ground without ever launching them.
  */
 const RIDER_SHAPE: CrashShape = { halfSize: [0.2, 0.5, 0.25], centre: 0.65, mass: SCOOTER.mass }
+/** In a cab (a car, an auto, a van, a bus), the shape is the vehicle's own outline less this much at each side and each end, in metres. */
+const RIDER_SHAPE_INSET = { side: 0.25, end: 0.35 }
+
+/**
+ * The rider's pushing shape for the vehicle they're on now (vehicle/tuning.ts has its size): the
+ * small one on a two-wheeler, and a cab's real width and length, a little inside its outline. It was
+ * the scooter's whatever they drove, so what a car or a bus knocked over went through its body.
+ */
+function riderShapeNow(): CrashShape {
+  if (!tuning.cab) return RIDER_SHAPE
+  return { halfSize: [Math.max(RIDER_SHAPE.halfSize[0], tuning.radius - RIDER_SHAPE_INSET.side), RIDER_SHAPE.halfSize[1], Math.max(RIDER_SHAPE.halfSize[2], tuning.halfLength - RIDER_SHAPE_INSET.end)], centre: RIDER_SHAPE.centre, mass: RIDER_SHAPE.mass }
+}
+
+/** The nearest of the circles along the rider's vehicle (its half width, along its length) to a point: where on it something touches. */
+function riderPointNear(rider: ScooterState, x: number, z: number): [number, number] {
+  const reach = tuning.halfLength - tuning.radius
+  if (reach <= 0.05) return [rider.x, rider.z]
+  const forwardX = Math.sin(rider.heading)
+  const forwardZ = Math.cos(rider.heading)
+  const along = Math.max(-reach, Math.min(reach, (x - rider.x) * forwardX + (z - rider.z) * forwardZ))
+  return [rider.x + forwardX * along, rider.z + forwardZ * along]
+}
 /** How close the rider's middle gets to a parked scooter's middle before they hit. */
 const LOOSE_HIT_DISTANCE = 1.35
 /** Parked scooters become real bodies inside this distance of the rider, in metres. */
@@ -432,6 +454,11 @@ export type Vehicle = Mover & {
   rotation: Quaternion | null
   /** Its shape in the physics world while it's driving normally. */
   pusher: Tumbler['body']
+  /**
+   * Waved down (`hailVehicle`): where the player stood, and how many more metres it may roll before
+   * it stands, so it pulls up beside them and not a street further on.
+   */
+  hail?: { x: number; z: number; left: number } | null
   /** Seconds since it was hit. */
   crashTime: number
   /** From 0 just after a hit, up to 1 when it has fully gone back to normal driving. */
@@ -527,7 +554,8 @@ export type Vehicle = Mover & {
 }
 
 /** A driver who has got out for the player: walking to the footpath, then standing there. */
-export type Driver = Pedestrian & { goX: number; goZ: number; age: number }
+/** `from`: the vehicle they got out of. */
+export type Driver = Pedestrian & { goX: number; goZ: number; age: number; from?: Vehicle | null }
 
 /** A horn sounding somewhere, waiting to be played by the sound code. */
 export type Honk = { x: number; z: number; kind: VehicleKind }
@@ -595,6 +623,8 @@ export type TrafficWorld = {
   /** For each road lane, where along it its speed breakers are, in metres. */
   breakers: number[][]
   riderPusher: NonNullable<Tumbler['body']>
+  /** The shape `riderPusher` was made with: remade when the rider's vehicle changes size (`updatePushers`). */
+  riderShape: CrashShape
   loose: LooseBody[]
   roadLanes: Lane[]
   /** Where the roads cross, and who goes first there (junctions.ts). */
@@ -925,6 +955,7 @@ export function createTrafficWorld(
     decks,
     jam: null,
     riderPusher,
+    riderShape: RIDER_SHAPE,
     loose,
     roadLanes,
     walkLanes,
@@ -1855,6 +1886,16 @@ function stepVehicle(world: TrafficWorld, vehicle: Vehicle, active: Vehicle[], r
   const forJunction = vehicle.junctionSpeed ?? Infinity
   const halt = vehicle.halt
   let target = hailed || halt || vehicle.reversing ? 0 : Math.min(free, held, forBend, forBump, forStop, forJunction) * vehicle.recovery
+  // Waved down from ahead, it rolls on until it's beside the player, slowing as it comes; once level
+  // with them, or waved at as it went by, it stops in the few metres it has left (`hail.left`).
+  const hail = hailed ? vehicle.hail : null
+  let hailBraking = rules.braking * HAIL_BRAKING
+  if (hail) {
+    const toPlayer = (hail.x - vehicle.x) * Math.sin(vehicle.heading) + (hail.z - vehicle.z) * Math.cos(vehicle.heading)
+    if (toPlayer > HAIL_STOP.level && hail.left > 0 && !vehicle.reversing) target = Math.min(free, held, forBend, forBump, forStop, forJunction, Math.sqrt(2 * hailBraking * (toPlayer - HAIL_STOP.level)))
+    else hailBraking = Math.max(hailBraking, (vehicle.speed * vehicle.speed) / (2 * Math.max(HAIL_STOP.least, Math.min(hail.left, HAIL_STOP.past))))
+    hail.left -= vehicle.speed * dt
+  }
   // Its own hold-up runs out once it has pulled up: then it's ordinary traffic again.
   if (halt && vehicle.speed < 0.1) {
     halt.left -= dt
@@ -1878,7 +1919,7 @@ function stepVehicle(world: TrafficWorld, vehicle: Vehicle, active: Vehicle[], r
   vehicle.blocker = vehicle.stalled ? blocker : null
   // The brake lamps: slowing down, or standing with a foot on the brake.
   vehicle.braking = target < vehicle.speed - 0.05 || (vehicle.speed < 0.2 && target < 0.2)
-  const rate = target < vehicle.speed ? (halt ? rules.signalBraking : rules.braking * (hailed ? HAIL_BRAKING : 1)) : rules.acceleration
+  const rate = target < vehicle.speed ? (halt ? rules.signalBraking : hailed ? hailBraking : rules.braking) : rules.acceleration
   const change = target - vehicle.speed
   vehicle.speed += Math.sign(change) * Math.min(Math.abs(change), rate * dt)
 
@@ -2129,7 +2170,8 @@ function blockThrownRider(world: TrafficWorld, rider: ScooterState, vehicles: Ve
   }
 
   for (const vehicle of vehicles) {
-    if (vehicle.lane === -1) continue
+    // Not the one they drive: jogging over to get into it, they'd be held off its side for good.
+    if (vehicle.lane === -1 || vehicle.taken === 'driven') continue
     const top = vehicle.lift + vehicle.crash.centre + vehicle.crash.halfSize[1]
     if (body.y > top + THROWN_RIDER_CLEARANCE) continue
     const touch = touchVehicle(vehicle, body.x, body.z, THROWN_RIDER_RADIUS)
@@ -2150,10 +2192,12 @@ function blockThrownRider(world: TrafficWorld, rider: ScooterState, vehicles: Ve
 
 /** The rider feels a loose thing as a real weight, and sends it on its way. */
 function hitLoose(world: TrafficWorld, body: LooseBody, rider: ScooterState, dt: number) {
-  const awayX = rider.x - body.x
-  const awayZ = rider.z - body.z
+  // Against the rider's vehicle at its real size: the nearest part of a car or a bus, not its middle.
+  const [nearX, nearZ] = riderPointNear(rider, body.x, body.z)
+  const awayX = nearX - body.x
+  const awayZ = nearZ - body.z
   const distance = Math.hypot(awayX, awayZ)
-  const touching = LOOSE_HIT_DISTANCE
+  const touching = LOOSE_HIT_DISTANCE - SCOOTER.collisionRadius + tuning.radius
   if (distance >= touching || distance === 0 || !body.body) return
 
   const velocity = body.body.linvel()
@@ -2192,14 +2236,22 @@ function updateLoose(world: TrafficWorld, rider: ScooterState, dt: number) {
 
 /** Keeps the physics world's copy of the rider and of traffic up to date. */
 function updatePushers(world: TrafficWorld, vehicles: Vehicle[], rider: ScooterState) {
-  const { physics, riderPusher } = world
-  physics.movePusher(riderPusher, rider.x, RIDER_SHAPE.centre, rider.z, rider.heading)
+  const { physics } = world
+  // Another vehicle under the rider (one off the street, their own again, one from the Garage or GaadiGo): the shape is remade at its size.
+  const shape = riderShapeNow()
+  if (shape.halfSize[0] !== world.riderShape.halfSize[0] || shape.halfSize[2] !== world.riderShape.halfSize[2]) {
+    physics.removePusher(world.riderPusher)
+    world.riderPusher = physics.createPusher(shape, true)
+    world.riderShape = shape
+  }
+  physics.movePusher(world.riderPusher, rider.x, shape.centre, rider.z, rider.heading)
 
   for (const vehicle of vehicles) {
     const pusher = vehicle.pusher as NonNullable<Tumbler['body']>
     const close = Math.hypot(vehicle.x - rider.x, vehicle.z - rider.z) < PUSHER_DISTANCE
     // Up on a deck, it has no shape in the physics world, whose walls and bodies are all on the ground.
-    if (vehicle.lane !== -1 && !vehicle.body && close && (vehicle.deck ?? 0) <= UP_ON_DECK_TRAFFIC) {
+    // Nor has the one the player drives: the rider's own shape, at its size, stands for it (two there would shove things along the road before a hit is noticed).
+    if (vehicle.lane !== -1 && !vehicle.body && close && vehicle.taken !== 'driven' && (vehicle.deck ?? 0) <= UP_ON_DECK_TRAFFIC) {
       physics.movePusher(pusher, vehicle.x, vehicle.crash.centre, vehicle.z, vehicle.heading)
     } else {
       physics.hidePusher(pusher)
@@ -2526,10 +2578,12 @@ function stepPedestrian(world: TrafficWorld, person: Pedestrian, rider: ScooterS
  * never falls, so this goes straight to the velocity rather than `applyImpact`.
  */
 function hitPedestrian(world: TrafficWorld, person: Pedestrian, rider: ScooterState) {
-  const awayX = person.x - rider.x
-  const awayZ = person.z - rider.z
+  const [nearX, nearZ] = riderPointNear(rider, person.x, person.z)
+  const awayX = person.x - nearX
+  const awayZ = person.z - nearZ
   const distance = Math.hypot(awayX, awayZ)
-  if (distance >= PERSON_HIT_DISTANCE || distance === 0) return
+  const touching = PERSON_HIT_DISTANCE - SCOOTER.collisionRadius + tuning.radius
+  if (distance >= touching || distance === 0) return
 
   // `resolveHit` works from the first thing's side, so the person goes first.
   const normalX = awayX / distance
@@ -2537,7 +2591,7 @@ function hitPedestrian(world: TrafficWorld, person: Pedestrian, rider: ScooterSt
   const hit = resolveHit(
     normalX,
     normalZ,
-    PERSON_HIT_DISTANCE - distance,
+    touching - distance,
     [0, 0, PERSON_SHAPE.mass],
     [rider.velocityX, rider.velocityZ, SCOOTER.mass],
     TRAFFIC_RULES.bodyBounciness,
@@ -2546,7 +2600,7 @@ function hitPedestrian(world: TrafficWorld, person: Pedestrian, rider: ScooterSt
 
   if (knock < TRAFFIC_RULES.pedestrianKnock) {
     // A gentle bump moves them aside, all the way, so the scooter never ends up inside them.
-    const overlap = PERSON_HIT_DISTANCE - distance
+    const overlap = touching - distance
     shove(person, normalX * overlap, normalZ * overlap)
     return
   }
@@ -2918,6 +2972,13 @@ function farRider(rider: ScooterState): ScooterState {
 /** How many drivers can be out of taken vehicles at once, how much harder a hailed vehicle brakes, and how far off an abandoned one goes. */
 const DRIVER_POOL = 4
 const HAIL_BRAKING = 1.8
+/**
+ * Where a waved-down vehicle stands: `level` metres short of being level with the player if it was
+ * coming towards them; if it had gone by, within `past` metres of where it was waved at, less the
+ * more of `reach` (the furthest its side may end up from them) its distance already uses. `least`:
+ * the shortest stop there is, however fast it was going.
+ */
+const HAIL_STOP = { level: 0.4, past: 2.5, reach: 5.5, least: 0.6 }
 const ABANDON_DISTANCE = 75
 /** A driver looks for a footpath within this of the vehicle, in metres; with none, walks this far to the left of it. */
 const FOOTPATH_SEARCH = 16
@@ -3014,13 +3075,38 @@ export function standInForParked(world: TrafficWorld, pose: { x: number; z: numb
 const STAND_IN_FROM = 90
 
 /** Waved down: it pulls up, and its driver gets out (see `stepTraffic`). An empty one stays as it is. */
-export function hailVehicle(vehicle: Vehicle) {
-  if (!vehicle.taken) vehicle.taken = 'hailed'
+export function hailVehicle(vehicle: Vehicle, x: number, z: number) {
+  if (vehicle.taken) return
+  vehicle.taken = 'hailed'
+  const forwardX = Math.sin(vehicle.heading)
+  const forwardZ = Math.cos(vehicle.heading)
+  const ahead = (x - vehicle.x) * forwardX + (z - vehicle.z) * forwardZ
+  const aside = Math.abs((x - vehicle.x) * forwardZ - (z - vehicle.z) * forwardX)
+  // Gone by already: every metre it rolls on is a metre further from them.
+  const gap = Math.hypot(Math.max(0, -ahead - vehicle.halfLength), Math.max(0, aside - vehicle.radius))
+  vehicle.hail = { x, z, left: ahead > 0 ? ahead + HAIL_STOP.past : Math.max(HAIL_STOP.least, Math.min(HAIL_STOP.past, HAIL_STOP.reach - gap)) }
+}
+
+/**
+ * One waved down that the player never got into goes back to being traffic: its driver is in it
+ * again, and it drives on. Not one they've driven and left (that stands until it's out of sight).
+ */
+export function unhailVehicle(world: TrafficWorld, vehicle: Vehicle) {
+  if ((vehicle.taken !== 'hailed' && vehicle.taken !== 'empty') || vehicle.abandoned || vehicle.lane === -1) return
+  vehicle.taken = undefined
+  vehicle.hail = null
+  vehicle.setOffIn = undefined
+  for (const driver of world.drivers) if (driver.from === vehicle) driver.hidden = true
+  if (vehicle.kind === 'bike') {
+    if (vehicle.thrownRider) mountRider(vehicle, vehicle.thrownRider)
+    else vehicle.riderOff = false
+  }
 }
 
 /** The player drives it from now: it follows their controller. */
 export function driveVehicle(vehicle: Vehicle) {
   vehicle.taken = 'driven'
+  vehicle.hail = null
   vehicle.abandoned = false
   vehicle.speed = 0
 }
@@ -3070,6 +3156,7 @@ function letDriverOut(world: TrafficWorld, vehicle: Vehicle) {
   driver.x = vehicle.x + forwardZ * side * out
   driver.z = vehicle.z - forwardX * side * out
   driver.hidden = false
+  driver.from = vehicle
   driver.age = 0
   driver.tint = world.random()
   driver.skin = 0.6 + world.random() * 0.55

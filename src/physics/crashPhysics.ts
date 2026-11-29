@@ -240,6 +240,11 @@ export function createCrashPhysics(R: RapierModule, collisions: CollisionWorld) 
     body.setTranslation({ x: 0, y: OUT_OF_THE_WAY, z: 0 }, false)
   }
 
+  /** Takes a pusher out of the world for good (its shape is being remade at another size). */
+  const removePusher = (body: RigidBody) => {
+    world.removeRigidBody(body)
+  }
+
   /** Makes something a real physical body, exactly where and however it's sitting. */
   const addBody = (
     thing: Tumbler,
@@ -313,5 +318,5 @@ export function createCrashPhysics(R: RapierModule, collisions: CollisionWorld) 
     world.step()
   }
 
-  return { world, createPusher, movePusher, hidePusher, addBody, launch, readBack, removeBody, step, wallsNear }
+  return { world, createPusher, movePusher, hidePusher, removePusher, addBody, launch, readBack, removeBody, step, wallsNear }
 }

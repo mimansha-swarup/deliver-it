@@ -125,6 +125,8 @@ export type RiderPhase = 'on' | 'thrown' | 'lying' | 'rising' | 'walking' | 'mou
 
 export type ThrownRider = {
   phase: RiderPhase
+  /** Walking to a vehicle that stands upright, to get into it (game/borrow.ts): it isn't lifted off its side as they climb on. */
+  calm?: boolean
   /** Seconds in this phase. */
   time: number
   /** Where their hips are, in the world, and how fast they're moving. */
@@ -269,6 +271,8 @@ const RIDER_SPEED_UP = 0.35
 const RIDER_TURN_RATE = 9
 /** Close enough to the seat to get on, in metres. */
 const RIDER_REACH = 0.7
+/** Jogging to a vehicle that's waiting for them (game/borrow.ts), they get in from this far off its side, in metres. */
+const CALM_REACH = 0.5
 
 /**
  * Throws the rider off, over the bars. They carry on with most of the speed
@@ -317,6 +321,11 @@ function standScooterUp(state: ScooterState) {
   state.velocityZ = 0
   state.speed = 0
   state.slip = 0
+  state.bag.loose = false
+}
+
+/** The delivery box is on its rack, not loose in the road: for when the vehicle under the rider changes. */
+export function putBoxBack(state: ScooterState) {
   state.bag.loose = false
 }
 
@@ -440,12 +449,17 @@ function stepThrownRider(state: ScooterState, collisions: CollisionWorld, surfac
     const toSeatX = seatX - rider.x
     const toSeatZ = seatZ - rider.z
     const distance = Math.hypot(toSeatX, toSeatZ)
-    if (distance <= RIDER_REACH) {
+    // Jogging over to a car or a bus, they're there at its side: its door, not the middle of its floor.
+    const spine = Math.max(0, tuning.halfLength - tuning.radius)
+    const alongIt = clamp((rider.x - state.x) * Math.sin(state.heading) + (rider.z - state.z) * Math.cos(state.heading), -spine, spine)
+    const atSide = rider.calm === true && Math.hypot(rider.x - state.x - Math.sin(state.heading) * alongIt, rider.z - state.z - Math.cos(state.heading) * alongIt) < tuning.radius + CALM_REACH
+    if (distance <= RIDER_REACH || atSide) {
       rider.phase = 'mounting'
       rider.time = 0
       rider.pace = 0
-      // The scooter is lifted back up while they climb on.
-      state.crashLeft = SCOOTER.getUpTime
+      // The scooter is lifted back up while they climb on (not a vehicle standing upright that they've jogged over to: game/borrow.ts).
+      if (!rider.calm) state.crashLeft = SCOOTER.getUpTime
+      rider.calm = false
       return
     }
     // Picks up pace from a standstill, and eases off for the last stride or so.
@@ -836,8 +850,8 @@ function startCrash(state: ScooterState, side: number, strength: number, travelX
   // Nobody's thrown from a vehicle they aren't on (it was parked, and something hit it).
   if (state.rider.phase === 'on' && Math.hypot(travelX, travelZ) > SCOOTER.throwOffSpeed) {
     throwRiderOff(state, travelX, travelZ)
-    // The box comes off its rack too (only the rider's own scooter carries one: Scooter.tsx draws it).
-    dropBag(state, travelX, travelZ)
+    // The box comes off its rack too, from a vehicle that has one: the rider's own scooter, not one off the street or another from the Garage.
+    if (tuning.box) dropBag(state, travelX, travelZ)
   }
 }
 
@@ -1092,6 +1106,8 @@ function updateVelocity(state: ScooterState, input: DriveInput, dt: number) {
  * or it would keep pointing into it and lose speed on every frame.
  */
 const footprintProbe = { x: 0, z: 0 }
+/** How many times a long vehicle's footprint is kept out of things in a step, at most. */
+const FOOTPRINT_PASSES = 2
 
 function handleCollisions(state: ScooterState, collisions: CollisionWorld, dt: number) {
   const beforeX = state.x
@@ -1105,15 +1121,22 @@ function handleCollisions(state: ScooterState, collisions: CollisionWorld, dt: n
     const forwardX = Math.sin(state.heading)
     const forwardZ = Math.cos(state.heading)
     const steps = Math.max(2, Math.ceil((reach * 2) / (tuning.radius * 1.1)))
-    for (let i = 0; i <= steps; i++) {
-      const along = -reach + (2 * reach * i) / steps
-      footprintProbe.x = state.x + forwardX * along
-      footprintProbe.z = state.z + forwardZ * along
-      const probeX = footprintProbe.x
-      const probeZ = footprintProbe.z
-      pushOutOfBuildings(collisions, footprintProbe, tuning.radius)
-      state.x += footprintProbe.x - probeX
-      state.z += footprintProbe.z - probeZ
+    // Twice, if the first time moved it: one circle pushed out of a parked car could push another,
+    // along a bus's length, back into the car beside it (seen in scripts/explore_check.mjs).
+    for (let pass = 0; pass < FOOTPRINT_PASSES; pass++) {
+      let moved = false
+      for (let i = 0; i <= steps; i++) {
+        const along = -reach + (2 * reach * i) / steps
+        footprintProbe.x = state.x + forwardX * along
+        footprintProbe.z = state.z + forwardZ * along
+        const probeX = footprintProbe.x
+        const probeZ = footprintProbe.z
+        pushOutOfBuildings(collisions, footprintProbe, tuning.radius)
+        if (footprintProbe.x !== probeX || footprintProbe.z !== probeZ) moved = true
+        state.x += footprintProbe.x - probeX
+        state.z += footprintProbe.z - probeZ
+      }
+      if (!moved) break
     }
   }
   reactToPush(state, state.x - beforeX, state.z - beforeZ, dt)
@@ -1325,7 +1348,7 @@ export function stepScooter(
   // Parked with the rider off it and walking: the vehicle holds its brake, and the keys move the rider.
   const afoot = isAfoot(state)
   // (Getting back on, too: it doesn't pull away until the rider is in the seat.)
-  const controls = crashed ? NO_INPUT : afoot || state.rider.phase === 'mounting' ? HOLD_INPUT : input
+  const controls = crashed ? NO_INPUT : afoot || state.rider.phase === 'mounting' || state.rider.phase === 'walking' ? HOLD_INPUT : input
 
   updateDrift(state, controls, dt)
   updateNitro(state, controls, dt)

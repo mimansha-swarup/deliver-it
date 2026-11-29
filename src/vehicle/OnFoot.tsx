@@ -87,7 +87,7 @@ export function OnFoot({ scooter, collisions, deckCollisions }: { scooter: RefOb
       const offer = afoot && !liveRoom.kind ? driveOffer(state) : null
       setPrompt('mount', offer ? { action: 'mount', text: offer.text, priority: 1 } : null)
     }
-    followWanted(state)
+    followWanted(state, CHECK_EVERY)
 
     const spot = state.rider.phase === 'afoot' && !liveRoom.frozen ? spotInReach(state.rider.x, state.rider.z, liveRoom.kind) : null
     setPrompt('interact', spot ? { action: 'interact', text: spot.text, run: spot.run, priority: 2 } : null)

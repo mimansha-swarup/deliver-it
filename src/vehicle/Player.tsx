@@ -8,6 +8,7 @@ import { Errand } from '../missions/Errand'
 import { Eating } from '../missions/Eating'
 import { Rooms } from '../world/Rooms'
 import { HomeMarker, DoorMarker, MissionMarker } from '../missions/MissionMarker'
+import { HailMarker } from './HailMarker'
 import { PhotoCamera } from '../ui/PhotoMode'
 import { createMissionPlanner } from '../missions/missionPlanner'
 import { MissionTracker } from '../missions/MissionTracker'
@@ -85,6 +86,7 @@ export function Player({ stores, collisions, deckCollisions, graph, traffic, sur
       <MissionMarker />
       <DoorMarker />
       <HomeMarker />
+      <HailMarker />
       <PhotoCamera />
       <RemoteRiders collisions={collisions} />
       <Unstuck scooter={scooterState} traffic={traffic} />

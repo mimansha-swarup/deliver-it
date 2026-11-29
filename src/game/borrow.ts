@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { useGameStore } from './gameStore'
 import { refreshHandling } from './upkeep'
-import { abandonVehicle, driveVehicle, hailVehicle, parkedNear, standInForParked, vehicleNear, type TrafficWorld, type Vehicle, type VehicleKind } from '../traffic/trafficLogic'
+import { abandonVehicle, driveVehicle, hailVehicle, parkedNear, unhailVehicle, standInForParked, vehicleNear, type TrafficWorld, type Vehicle, type VehicleKind } from '../traffic/trafficLogic'
 import { FOOT, type ScooterState } from '../vehicle/ScooterController'
 import { applyVehicle } from '../vehicle/tuning'
 import { removeSmallSolidAt, type CollisionWorld } from '../world/collision'
@@ -34,29 +34,63 @@ export const borrow = {
   vehicle: null as Vehicle | null,
   /** Where their own stands meanwhile. */
   own: null as Pose | null,
-  /** One they've waved down, to get into when it has stopped and its driver is out. */
+  /** One they've waved down, to get into when it has stopped and its driver is out; and for how many seconds they've waited for it. */
   wanted: null as Vehicle | null,
+  wantedFor: 0,
   /** The cars and bikes parked along the kerbs (world/streetParking.ts), and what makes them solid: set by the world. */
   kerbside: [] as StiltVehicle[],
   collisions: null as CollisionWorld | null,
 }
 
-/** For the screen: the borrowed vehicle's name, or null on the rider's own. */
-export const useBorrow = create<{ name: string | null }>(() => ({ name: null }))
+/**
+ * For the screen: the borrowed vehicle's name, or null on the rider's own; and a line about the one
+ * they've waved down ("Waving down the car… walk to it"), which goes by itself after `noteFor`
+ * seconds when that's set (ui/BorrowNote.tsx).
+ */
+export const useBorrow = create<{ name: string | null; note: string | null; noteFor: number | null }>(() => ({ name: null, note: null, noteFor: null }))
+
+function say(note: string | null, noteFor: number | null = null) {
+  const shown = useBorrow.getState()
+  if (shown.note !== note || shown.noteFor !== noteFor) useBorrow.setState({ note, noteFor })
+}
+
+/** What a street vehicle is called in a line on screen. */
+const CALLED: Record<VehicleKind, string> = { bike: 'bike', auto: 'auto', sedan: 'car', hatchback: 'car', suv: 'car', mpv: 'car', bus: 'bus', tempo: 'tempo', cycle: 'cycle' }
 
 const CLASS_OF: Record<VehicleKind, BorrowClass> = { bike: 'twoWheeler', auto: 'auto', sedan: 'car', hatchback: 'car', suv: 'car', mpv: 'van', bus: 'bus', tempo: 'van', cycle: 'twoWheeler' }
 
 /** How near a vehicle's side the rider must be to wave it down, and to get into one standing, in metres. */
 export const HAIL_REACH = 6
+/** They get into one that's waiting for them by walking this near it, or with F from `GET_IN_REACH` (they jog the rest). */
 const ENTER_REACH = 3
+const GET_IN_REACH = 8
 const PARKED_REACH = 3
 /** A car or bike parked along the kerb is taken from within this of its middle, in metres. */
 const KERB_REACH = { car: 3.6, bike: 2.6 }
 /** Which of the traffic's two-wheelers is drawn as a scooter (Traffic.tsx' bikeShapeOf): the one a parked scooter turns into. */
 export const bikeShape = (tint: number) => Math.floor(tint * 997) % 3
 const isScooterShape = (vehicle: Vehicle) => bikeShape(vehicle.tint) === 1
-/** One waved down is forgotten when the rider is this far from it. */
-const GIVE_UP = 30
+/** One waved down is given up on (its driver gets back in and drives on) when the rider is this many metres from it, or hasn't got in after this many seconds. */
+const GIVE_UP = { metres: 40, seconds: 20 }
+/** How long the line about giving up stays, in seconds. */
+const GAVE_UP_SHOWN = 4
+
+/** From the rider on foot to a vehicle's side, in metres. */
+function gapTo(state: ScooterState, vehicle: Vehicle): number {
+  const { rider } = state
+  const forwardX = Math.sin(vehicle.heading)
+  const forwardZ = Math.cos(vehicle.heading)
+  const spine = Math.max(0, vehicle.halfLength - vehicle.radius)
+  const along = Math.max(-spine, Math.min(spine, (rider.x - vehicle.x) * forwardX + (rider.z - vehicle.z) * forwardZ))
+  return Math.hypot(rider.x - (vehicle.x + forwardX * along), rider.z - (vehicle.z + forwardZ * along)) - vehicle.radius
+}
+
+/** The one waved down is let go: back into the traffic, if they never got into it. */
+function forgetWanted(release: boolean) {
+  if (release && borrow.wanted && borrow.world) unhailVehicle(borrow.world, borrow.wanted)
+  borrow.wanted = null
+  borrow.wantedFor = 0
+}
 
 /** Whether the setting is on: by default in Explore, by choice in the career. */
 export function canUseAnyVehicle(): boolean {
@@ -77,20 +111,27 @@ function place(state: ScooterState, { x, z, heading }: Pose) {
   state.lean = 0
   state.drifting = false
   state.nitroOn = false
+  // A box knocked off the last vehicle isn't left tumbling beside this one.
+  state.bag.loose = false
 }
 
-function mount(state: ScooterState) {
-  state.rider.phase = 'mounting'
+/** Onto the vehicle: at once from beside it, or after a jog to it from further off (as they run back to it after a fall). */
+function mount(state: ScooterState, jog = false) {
+  state.rider.phase = jog ? 'walking' : 'mounting'
+  state.rider.calm = jog
   state.rider.time = 0
   state.rider.pace = 0
 }
 
 /** The rider gets into a street vehicle that's standing empty. */
 export function takeVehicle(state: ScooterState, vehicle: Vehicle) {
+  const far = gapTo(state, vehicle) > ENTER_REACH
   if (borrow.vehicle && borrow.vehicle !== vehicle) abandonVehicle(borrow.vehicle)
   else if (!borrow.vehicle) borrow.own = { x: state.x, z: state.z, heading: state.heading }
   borrow.vehicle = vehicle
-  borrow.wanted = null
+  // Another they'd waved down goes on its way.
+  forgetWanted(borrow.wanted !== vehicle)
+  say(null)
   driveVehicle(vehicle)
   place(state, vehicle)
   const spec = borrowedSpec(CLASS_OF[vehicle.kind], vehicle.radius, vehicle.halfLength)
@@ -99,7 +140,7 @@ export function takeVehicle(state: ScooterState, vehicle: Vehicle) {
   applyVehicle(spec, NO_UPGRADES)
   refreshHandling()
   useBorrow.setState({ name: spec.name })
-  mount(state)
+  mount(state, far)
 }
 
 /** Back onto their own vehicle, where it was left: the borrowed one stays behind, and goes once out of sight. */
@@ -115,7 +156,8 @@ function endBorrowing() {
   if (borrow.vehicle) abandonVehicle(borrow.vehicle)
   borrow.vehicle = null
   borrow.own = null
-  borrow.wanted = null
+  forgetWanted(true)
+  say(null)
   const game = useGameStore.getState()
   liveVehicle.spec = VEHICLES[game.vehicleId] ?? VEHICLES.scooter
   applyVehicle(liveVehicle.spec, game.upgrades)
@@ -132,6 +174,13 @@ export function driveOffer(state: ScooterState): { text: string; run: () => void
   }
   if (!borrow.world || !canUseAnyVehicle()) return null
   const world = borrow.world
+  // The one they waved down, standing empty: F gets in from a few metres off, before anything else going by.
+  const wanted = borrow.wanted
+  if (wanted && wanted.taken === 'empty' && wanted.lane !== -1 && gapTo(state, wanted) < GET_IN_REACH) {
+    return { text: wanted.kind === 'bike' || wanted.kind === 'cycle' ? 'Get on' : 'Get in', run: () => takeVehicle(state, wanted) }
+  }
+  // Still pulling up: F waits for it (it would only wave at the next one along).
+  if (wanted && wanted.taken === 'hailed' && wanted.lane !== -1) return null
   const vehicle = vehicleNear(world, rider.x, rider.z, HAIL_REACH, borrow.count)
   // Or one parked: a scooter standing loose, or a car or bike in the rows along the kerb.
   const parked = vehicle ? null : parkedNear(world, rider.x, rider.z, PARKED_REACH)
@@ -169,9 +218,12 @@ export function driveOffer(state: ScooterState): { text: string; run: () => void
       }
       if (!vehicle) return
       if (vehicle.taken === 'empty') takeVehicle(state, vehicle)
-      else {
-        hailVehicle(vehicle)
+      else if (!vehicle.taken) {
+        // One at a time: an earlier one that's still waiting drives on.
+        forgetWanted(true)
+        hailVehicle(vehicle, rider.x, rider.z)
         borrow.wanted = vehicle
+        say(`Waving down the ${CALLED[vehicle.kind]}… walk to it`)
       }
     },
   }
@@ -192,20 +244,31 @@ function kerbsideNear(x: number, z: number): StiltVehicle | null {
   return best
 }
 
-/** A few times a second: one waved down is got into once it has stopped and its driver is out, if the rider is still by it. */
-export function followWanted(state: ScooterState) {
+/**
+ * A few times a second (`dt` seconds apart): the one waved down is got into as the rider reaches it,
+ * once it has stopped and its driver is out. Left too long or too far behind, it's given up on, with a line to say so.
+ */
+export function followWanted(state: ScooterState, dt: number) {
   const wanted = borrow.wanted
   if (!wanted) return
+  const name = CALLED[wanted.kind]
   if (wanted.lane === -1 || (wanted.taken !== 'hailed' && wanted.taken !== 'empty')) {
-    borrow.wanted = null
+    // Knocked over or taken off the road meanwhile.
+    forgetWanted(false)
+    say(`The ${name} has gone.`, GAVE_UP_SHOWN)
     return
   }
-  if (wanted.taken !== 'empty' || state.rider.phase !== 'afoot') return
-  const { rider } = state
-  // It may have rolled on a few metres as it pulled up: they get in as they reach it, unless they wander off.
-  const away = Math.hypot(rider.x - wanted.x, rider.z - wanted.z) - wanted.halfLength
-  if (away < ENTER_REACH) takeVehicle(state, wanted)
-  else if (away > GIVE_UP) borrow.wanted = null
+  borrow.wantedFor += dt
+  const away = gapTo(state, wanted)
+  if (away > GIVE_UP.metres || borrow.wantedFor > GIVE_UP.seconds) {
+    forgetWanted(true)
+    say(away > GIVE_UP.metres ? `Too far off: the ${name} has driven on.` : `Kept waiting too long: the ${name} has driven on.`, GAVE_UP_SHOWN)
+    return
+  }
+  if (wanted.taken !== 'empty') return
+  say(`The ${name} is waiting… walk to it`)
+  // It may have rolled on a few metres as it pulled up: they get in as they reach it.
+  if (state.rider.phase === 'afoot' && away < ENTER_REACH) takeVehicle(state, wanted)
 }
 
 // Another vehicle of the rider's own takes over (GaadiGo hands one over, the Garage, a recovery): the

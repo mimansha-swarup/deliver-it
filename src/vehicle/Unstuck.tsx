@@ -60,6 +60,8 @@ export function Unstuck({ scooter, traffic }: { scooter: RefObject<ScooterState>
         vehicle.lean = 0
         vehicle.pitch = 0
         vehicle.crashLeft = 0
+        // Its box is back on its rack, not left in the road where it was stuck.
+        vehicle.bag.loose = false
         vehicle.frontWheel.height = ROAD_HEIGHT
         vehicle.rearWheel.height = ROAD_HEIGHT
         vehicle.frontWheel.fall = 0

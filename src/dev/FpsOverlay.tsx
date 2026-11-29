@@ -4,6 +4,7 @@ import { debugAsked } from './spawn'
 import { counts, endFrame, ownFrames, report, timed, timing } from './frameTimes'
 import { useGameStore } from '../game/gameStore'
 import { livePacing, usePower } from '../game/framePacing'
+import { usePause } from '../ui/uiState'
 
 /*
  * Only with `?debug=1` in the address (not just for being the dev server): frames per second and the worst frames, over the game, above the
@@ -68,6 +69,8 @@ function timeLibraryFrames() {
 }
 
 const WINDOW_MS = 10_000
+/** No screen refresh for this long, in milliseconds, and the browser had stopped drawing the page: what follows isn't one long frame. */
+const STALLED_MS = 1000
 const UPDATE_MS = 500
 
 export function FpsOverlay() {
@@ -108,15 +111,31 @@ export function FpsOverlay() {
     let perSecond = { page: 0, scene: 0, store: 0 }
     // Frames the game drew, not the screen's refreshes: it draws on only some of them (game/framePacing.ts).
     let drawn = livePacing.frames
+    // The time since the last frame isn't a frame's time when nothing was being drawn in between: the
+    // tab was hidden, the game was paused, or the browser stopped calling back (a laptop asleep, a
+    // window covered on battery saver). Counted, a tab left for five minutes read "worst 295314 ms".
+    let broken = false
+    let lastRefresh = last
+    const onHidden = () => { broken = true }
+    document.addEventListener('visibilitychange', onHidden)
     let id = requestAnimationFrame(function tick(now) {
+      if (document.hidden || livePacing.why === 'hidden' || usePause.getState().open || now - lastRefresh > STALLED_MS) broken = true
+      lastRefresh = now
       if (livePacing.frames === drawn) {
         id = requestAnimationFrame(tick)
         return
       }
       drawn = livePacing.frames
       const ms = now - last
-      if (timing.on) endFrame(now)
       last = now
+      if (broken) {
+        // The first frame back starts the count again; the steps' own times for it are dropped too.
+        broken = false
+        if (timing.on) endFrame(now, false)
+        id = requestAnimationFrame(tick)
+        return
+      }
+      if (timing.on) endFrame(now)
       frames.push({ at: now, ms })
       const gl = info()
       if (gl) {
@@ -128,8 +147,8 @@ export function FpsOverlay() {
       if (now - shown > UPDATE_MS && text.current) {
         shown = now
         const second = frames.filter((frame) => frame.at > now - 1000)
-        const worstSecond = Math.max(...second.map((frame) => frame.ms))
-        const worstWindow = Math.max(...frames.map((frame) => frame.ms))
+        const worstSecond = Math.max(0, ...second.map((frame) => frame.ms))
+        const worstWindow = Math.max(0, ...frames.map((frame) => frame.ms))
         const slow = frames.filter((frame) => frame.ms > 20).length
         const ratio = useResolution.getState().pixelRatio
         if (timing.on && now - countedAt >= 1000) {
@@ -167,6 +186,7 @@ export function FpsOverlay() {
     })
     return () => {
       window.requestAnimationFrame = nativeFrame
+      document.removeEventListener('visibilitychange', onHidden)
       window.clearInterval(timer)
       offStore()
       cancelAnimationFrame(id)

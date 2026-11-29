@@ -12071,3 +12071,63 @@ lines were to be mostly English, with a Kannada word here and there. All four:
   at temperature 0.4, which is steadier. Chosen by measured pitch, not by ear: nobody has listened
   yet. One line in each of the other voices tried is in clips/voice-test (not in git), and
   `MANJU=<speaker>` or `RAVI=<speaker>` before the script records with another.
+
+## 2026-11-28: Entry 280, borrowing in Explore that works, and a check that plays it
+
+A playtest of Explore found waving down a car broken in practice, things passing through a
+borrowed car, auto or bus, the delivery box turning up where it shouldn't, and the debug overlay
+reading "worst 295314 ms" after a tab sat idle. All four, and a script that plays them:
+
+- **Waving one down** (borrow.ts, trafficLogic.ts' `hailVehicle`). It used to brake from where it
+  was, whatever the speed, and could stand a street on. Now it knows where the rider stood: coming
+  towards them, it rolls on until it's level, slowing as it comes; waved at as it went by, it stops
+  in the two or three metres it has left (`HAIL_STOP`), braking as hard as that takes. It stands
+  2 to 5 m from the rider in every run of the check, against the 6 asked for.
+  - A yellow pointer bobs over it (vehicle/HailMarker.tsx: one small unlit cone, only while a wave
+    is on), and the line "Waving down the car… walk to it" shows under the arrow
+    (ui/BorrowNote.tsx), then "The car is waiting… walk to it".
+  - Once it's empty, "F · Get in" (or "Get on") shows from 8 m, before anything else going by, and F
+    has the rider jog over and get in (`calm`: the jog that follows a fall, without lifting the
+    vehicle off its side). Within 3 m they get in without a key, as before.
+  - Given up after 20 s or 40 m, with a line to say which; and a vehicle given up on gets its
+    driver back and drives on (`unhailVehicle`) rather than standing empty.
+- **What a borrowed vehicle hits** (trafficLogic.ts). The rider's shape in the physics world was
+  the scooter's 0.4 by 0.5 m whatever they drove, so what a car knocked over went through it. It's
+  remade at the vehicle's size when that changes (`riderShapeNow`: a cab's own width and length,
+  0.25 m in at each side and 0.35 m at each end; a two-wheeler keeps the small one). The borrowed
+  vehicle's own traffic shape is hidden while it's driven, or the two shoved each other. Parked
+  scooters and people are met at the nearest point along a cab's length, not its middle. A long
+  vehicle's footprint is kept out of walls and kerbside rows twice in a step if the first time
+  moved it: one circle pushed out of a parked car could push another back into the next. A bus
+  driven into a kerbside row ended up inside a car in it for four frames in 2 of 5 runs before,
+  and 1 of 6 after: better, not fixed (see below).
+- **The box.** Only a vehicle with one can drop one (`tuning.box`: the rider's own scooter, not a
+  borrowed two-wheeler and not another vehicle from the Garage), the loose box is put back on
+  whenever the vehicle changes (borrowing, back to their own, the Garage, GaadiGo, being unstuck),
+  and it's never drawn while borrowing. A borrowed two-wheeler was already drawn from the
+  traffic's scooter, without the box.
+- **The overlay** (dev/FpsOverlay.tsx). A frame after the tab was hidden, the game paused, or a
+  second with no screen refresh at all isn't counted, and the steps' times for it are dropped. A tab
+  hidden for 8 s in a real window read "worst 9041.6 ms" before, and 157.3 ms (the real frame it
+  draws coming back) after.
+
+**The check** (scripts/explore_check.mjs, through scripts/drive.mjs): in Explore on the shop
+street, it waves down a moving car (and one a moment late, as it goes by), an auto, a bus and a
+bike, takes a parked car and a parked bike, and drives each into a wall, traffic, a car in a
+kerbside row, a parked scooter and (in a cab) a bike it has knocked over, watching every frame
+that nothing is inside it. Then back to the rider's own scooter, a crash on it (the box comes off
+and goes back on), a crash on a borrowed bike and on another vehicle from the Garage (no box). It
+prints pass, fail or skip for each and exits 1 on any failure. A drive that never reaches what it
+was aimed at (the bike ahead turned off) is tried again, up to three times; one that still
+doesn't, or a check with nothing to set it up on (no wall with a clear run, no fallen bike near),
+is a skip, said so, not a pass. A kerbside car with a parked scooter beside it isn't tried: F
+takes the scooter, the nearer. On the build before this entry it failed the marker and the line, the shape, the
+parked scooter (the car went 0.9 m into it) and the box from the Garage.
+
+Not done: the playtest's 23.5 m pull-up didn't happen in any scripted run, before or after (the
+old code stood 3 to 5 m off in six runs on two streets), so the cause of that one is a guess:
+most likely a car waved at from further back at speed. The new stop is bounded by where the rider
+stood either way. Still open: the bus into a kerbside row, about one run in six, four frames
+inside a parked car before it's pushed out; most likely the circles of a footprint 2.6 m wide
+meeting a car's corner end-on, which a circle's push can take through rather than back. The last
+full run: 71 of 72, that one the failure. Nothing was ridden by hand.

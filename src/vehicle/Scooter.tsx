@@ -35,7 +35,7 @@ import { liveSeat } from './riderSeat'
 import { createBuiltVehicle, disposeBuilt, isModelled, setFleetModels } from './vehicleBodies'
 import { liveVehicle, VEHICLES } from './vehicleCatalog'
 import { borrow } from '../game/borrow'
-import { HOLD_INPUT, scooterLevel, stepScooter, type ScooterState } from './ScooterController'
+import { HOLD_INPUT, putBoxBack, scooterLevel, stepScooter, type ScooterState } from './ScooterController'
 import { UP_ON_DECK } from '../world/transitPlacement'
 import { useDriveInput } from './useDriveInput'
 import { NitroFlame } from './NitroFlame'
@@ -406,6 +406,8 @@ export function Scooter({
   const restLift = useRef(0)
   const rackBox = useRef<Group>(null)
   const looseBox = useRef<Group>(null)
+  // Another vehicle (the Garage, GaadiGo, a recovery): a box knocked off the last one doesn't lie in the road beside this one.
+  useEffect(() => putBoxBack(scooterState.current), [spec, scooterState])
   // The box's middle, in the scooter's own space: the loose box turns about it.
   const boxCentre = useMemo(() => (boxBounds.isEmpty() ? new Vector3() : boxBounds.getCenter(new Vector3())), [boxBounds])
 
@@ -427,7 +429,8 @@ export function Scooter({
     liveCrash.dark = state.recoverDark
     // The box: on its rack, or loose in the road after a crash, where the controller has thrown it.
     const bag = state.bag
-    const bagLoose = bag.loose && ownScooter
+    // Never from a vehicle off the street: the box is on the rider's own scooter, standing where they left it.
+    const bagLoose = bag.loose && ownScooter && borrow.vehicle === null
     if (rackBox.current) rackBox.current.visible = !bagLoose
     if (looseBox.current) {
       looseBox.current.visible = bagLoose
@@ -518,7 +521,7 @@ export function Scooter({
     </group>
     {/* The delivery box knocked off its rack by a crash, tumbling in the road until the rider is back up. */}
     {ownScooter && (
-      <group ref={looseBox} visible={false}>
+      <group ref={looseBox} name="loose-delivery-box" visible={false}>
         <group position={[-boxCentre.x, -boxCentre.y, -boxCentre.z]}>
           <mesh geometry={parts.box} material={materials.box} />
           <BoxLogos bounds={boxBounds} />

@@ -40,6 +40,7 @@ import { DutyUi } from './ui/DutyUi'
 import { Objective } from './ui/Objective'
 import { Prompts } from './ui/Prompts'
 import { ParkHint } from './ui/ParkHint'
+import { BorrowNote } from './ui/BorrowNote'
 import { Subtitle } from './ui/Subtitle'
 import { RoomCard } from './ui/RoomUi'
 import { RoomFade } from './ui/RoomFade'
@@ -106,6 +107,7 @@ function RidingUi() {
       <Objective />
       <Prompts />
       <ParkHint />
+      <BorrowNote />
       <Subtitle />
       <RoomCard />
       <GuardCard />
