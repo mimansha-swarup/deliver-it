@@ -101,6 +101,7 @@ import { Transit } from './Transit'
 import { fillEmptyPlots } from './infillPlots'
 import { WarmAssets } from './WarmAssets'
 import { markLoad, startLaps } from '../dev/loadTimeline'
+import { runAhead } from './madeAhead'
 import { Hoardings } from './Hoardings'
 import { StiltParking } from './StiltParking'
 import { StreetLife } from './StreetLife'
@@ -111,6 +112,8 @@ import { addParkedCarWalls, markParkedOnLanes, parkedFootprints, planStreetParki
 
 /** A door the rider walks in at is kept clear this far round it, and this far either side of the walk to it from the road, in metres. */
 const DOORWAY = { clear: 3, path: 1.6 }
+/** Doors are filed in squares this wide, in metres, for `inDoorway`. */
+const DOOR_CELL = 16
 
 /** Cars parked along the kerb are drawn this far, in metres: further than those under buildings, as they're in the open. */
 const STREET_PARKING_DRAW = 150
@@ -196,6 +199,11 @@ function planAhead() {
     const run = () => {
       if (built !== build) return
       if (advanceWorld(build)) setTimeout(run, 0)
+      // Planned: the parts' heaviest shapes next, while Play still hasn't been pressed (madeAhead.ts).
+      else if (build.world) {
+        const { world } = build
+        runAhead({ roads: data.roads, collisions: world.collisions, isInCorner: world.edges.isInCorner, sites: world.sites, surface: world.surfaceMap, flyovers: world.flyovers }, () => !useLaunch.getState().requested)
+      }
       else if (build.waiting && !build.world) {
         void loadRapier().then((rapier) => {
           build.holder.rapier = rapier
@@ -430,9 +438,23 @@ function* buildWorld(data: MapData, holder: RapierHolder) {
       .filter(({ type }) => type === 'chai' || type === 'darshini')
       .map(({ x, z, rotation }) => ({ x: x + Math.sin(rotation) * 0.9, z: z + Math.cos(rotation) * 0.9, fromX: x + Math.sin(rotation) * 9, fromZ: z + Math.cos(rotation) * 9 })),
   ]
+  // Each door is filed in the squares its walk and clear space reach, so a point is checked against the few
+  // doors near it, not all 700 (asked of some 40,000 trees, poles, scooters and people, it was half a second).
+  const doorGrid = new Map<number, typeof doorways>()
+  const doorReach = Math.max(DOORWAY.clear, DOORWAY.path + 1.2) + 0.5
+  const doorKey = (cellX: number, cellZ: number) => (cellX + 5000) * 10000 + (cellZ + 5000)
+  for (const door of doorways) {
+    for (let cellX = Math.floor((Math.min(door.x, door.fromX) - doorReach) / DOOR_CELL); cellX <= Math.floor((Math.max(door.x, door.fromX) + doorReach) / DOOR_CELL); cellX++) {
+      for (let cellZ = Math.floor((Math.min(door.z, door.fromZ) - doorReach) / DOOR_CELL); cellZ <= Math.floor((Math.max(door.z, door.fromZ) + doorReach) / DOOR_CELL); cellZ++) {
+        const key = doorKey(cellX, cellZ)
+        const cell = doorGrid.get(key)
+        if (cell) cell.push(door)
+        else doorGrid.set(key, [door])
+      }
+    }
+  }
   const inDoorway = (x: number, z: number, clear: number = DOORWAY.clear, path: number = DOORWAY.path) =>
-    doorways.some((door) => {
-      if (Math.abs(x - door.x) > 40 || Math.abs(z - door.z) > 40) return false
+    (doorGrid.get(doorKey(Math.floor(x / DOOR_CELL), Math.floor(z / DOOR_CELL))) ?? []).some((door) => {
       if (Math.hypot(x - door.x, z - door.z) < clear) return true
       const wayX = door.fromX - door.x
       const wayZ = door.fromZ - door.z

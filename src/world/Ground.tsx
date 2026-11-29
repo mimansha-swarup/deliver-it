@@ -5,6 +5,10 @@ import * as THREE from 'three'
 import { useGameStore } from '../game/gameStore'
 import { QUALITY_PRESETS } from '../game/qualitySettings'
 import { createCoverMask } from './groundCover'
+import { aheadTasks, keptAhead } from './madeAhead'
+
+// The grass cover, made on the title screen once the city is planned (madeAhead.ts).
+aheadTasks.push((plan) => keptAhead(plan.surface, 'cover', () => createCoverMask(plan.surface)))
 import { patchSoil } from './groundShaders'
 import type { SurfaceMap } from './surfaceMap'
 import { PLAY_AREA, PLAY_AREA_DEPTH, PLAY_AREA_WIDTH } from './worldUtils'
@@ -42,7 +46,7 @@ export function Ground({ newSoilArea, surface }: { newSoilArea: [number, number,
   const { surfaces } = useGameStore((state) => QUALITY_PRESETS[state.quality])
   const [texture] = useCompressedTextures([GROUND_PHOTO], prepareGroundTextures)
   // Grass and weeds over the soil, where the surface map says (groundCover.ts): on every quality.
-  const cover = useMemo(() => createCoverMask(surface), [surface])
+  const cover = useMemo(() => keptAhead(surface, 'cover', () => createCoverMask(surface)), [surface])
   useEffect(() => () => cover.dispose(), [cover])
 
   const material = useMemo(() => {

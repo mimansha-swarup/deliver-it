@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { useTexture } from '@react-three/drei'
 import * as THREE from 'three'
+import { aheadTasks } from './madeAhead'
 import { pushBlock, squareFor, toBlockGeometries, type Square } from './blocks'
 import { ChunkedMesh } from './ChunkedMesh'
 import { isNearBuilding, type CollisionWorld } from './collision'
@@ -128,6 +129,9 @@ function getKerbGeometries(roads: LineFeature[], walls: CollisionWorld, isInCorn
   }
   return geometries
 }
+
+// Made on the title screen, once the city is planned (madeAhead.ts).
+aheadTasks.push((plan) => getKerbGeometries(plan.roads, plan.collisions, plan.isInCorner))
 
 /**
  * Kerbs along every road, raised between the tarmac and the pavement, painted

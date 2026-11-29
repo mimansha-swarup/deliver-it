@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { splitIntoSquares } from './splitGeometry'
+import { aheadTasks, keptAhead } from './madeAhead'
 import { timedFrame } from '../dev/frameTimes'
 import { useTexture } from '@react-three/drei'
 import * as THREE from 'three'
@@ -764,6 +765,15 @@ const PROUD = 0.03
 const DECK_ASPHALT_TILE = 6
 const prepareDeckAsphalt = (maps: THREE.Texture[]) => prepareSurfaceTextures(maps, DECK_ASPHALT_TILE)
 
+/** The decks, pillars and ramp barriers as one shape (made on the title screen once the city is planned: madeAhead.ts). */
+function getFlyoverStructure(flyovers: Flyovers): THREE.BufferGeometry | null {
+  return keptAhead(flyovers, 'structure', () => {
+    const parts = [...flyovers.decks.flatMap(createDeckGeometry), ...flyovers.pillars.flatMap(createFlyoverPillar), ...flyovers.barriers.flatMap(createRampBarrier)]
+    return parts.length ? merge(parts) : null
+  })
+}
+aheadTasks.push((plan) => getFlyoverStructure(plan.flyovers))
+
 function FlyoverScenery({ flyovers }: { flyovers: Flyovers }) {
   const { surfaces } = useGameStore((state) => QUALITY_PRESETS[state.quality])
   const roadMaps = useCompressedTextures(ROAD_TEXTURES, prepareDeckAsphalt)
@@ -789,10 +799,7 @@ function FlyoverScenery({ flyovers }: { flyovers: Flyovers }) {
   useFrame(() => {
     deckLightMaterial.emissiveIntensity = liveSky.look.night * 2.4
   })
-  const structure = useMemo(() => {
-    const parts = [...flyovers.decks.flatMap(createDeckGeometry), ...flyovers.pillars.flatMap(createFlyoverPillar), ...flyovers.barriers.flatMap(createRampBarrier)]
-    return parts.length ? merge(parts) : null
-  }, [flyovers])
+  const structure = useMemo(() => getFlyoverStructure(flyovers), [flyovers])
   const structureSquares = useMemo(() => (structure ? splitIntoSquares(structure.clone()) : null), [structure])
   const detailSquares = useMemo(() => (deckTop.details ? splitIntoSquares(deckTop.details.clone()) : null), [deckTop])
   const posters = useMemo(() => createPillarPosters(flyovers.pillars), [flyovers])
