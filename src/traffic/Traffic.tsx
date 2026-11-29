@@ -1348,8 +1348,9 @@ export function Traffic({
       bike: withLamps(getModel(twoWheelers, 'bike'), 'bike'),
       bus: withLamps(busShape, 'bus'),
       // The other one in twenty: a tempo (the rider's own mini truck, from fleet.glb) and someone on a bicycle, each one shape.
+      // The cyclist rides bare-headed: with no helmet given, the head under the helmet had gone too, and nobody sat on the bicycle above the neck.
       tempo: withLamps(createFleetTrafficGeometry(fleet, 'minitruck'), 'tempo'),
-      cycle: withLamps(createFleetTrafficGeometry(fleet, 'cycle', [createSeatedRiderGeometry(createRiderModel(getModel(scene, 'man'), COMMUTER_LOOK), COMMUTER_LOOK, CYCLE_SEAT, null)]), 'cycle'),
+      cycle: withLamps(createFleetTrafficGeometry(fleet, 'cycle', [createSeatedRiderGeometry(createRiderModel(getModel(scene, 'man'), COMMUTER_LOOK), COMMUTER_LOOK, CYCLE_SEAT, null, true)]), 'cycle'),
     }),
     [scene, twoWheelers, busShape, fleet],
   )

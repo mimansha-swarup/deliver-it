@@ -611,7 +611,14 @@ export type Seat = { hip: THREE.Vector3; lean: number; hands: THREE.Vector3; fee
  * helmet over the head. The jacket is marked `_paint`, so each rider's jacket takes the colour
  * the instance is given while skin, trousers and shoes keep their own (vehiclePaint.ts).
  */
-export function createSeatedRiderGeometry(model: RiderModel, look: RiderLook, seat: Seat, helmetColor: string | null): THREE.BufferGeometry {
+export function createSeatedRiderGeometry(
+  model: RiderModel,
+  look: RiderLook,
+  seat: Seat,
+  helmetColor: string | null,
+  /** Bare-headed (a cyclist): the head and hair kept, no helmet. Left out, the head goes under the helmet, its own (a riding suit's) or `helmetColor`. */
+  bareHead = false,
+): THREE.BufferGeometry {
   const { size } = model
   const toRiderSpace = new THREE.Matrix4()
     .makeRotationX(seat.lean)
@@ -635,7 +642,7 @@ export function createSeatedRiderGeometry(model: RiderModel, look: RiderLook, se
     down = poseOnCpu(model, pose).positions
   }
 
-  // Only whole visible triangles: the head and hair under the helmet go.
+  // Only whole visible triangles: the head and hair under the helmet go (all of them stay on a bare head).
   const geometry = model.geometry
   const hidden = geometry.getAttribute('aHidden')
   const colors = geometry.getAttribute('color')
@@ -645,7 +652,7 @@ export function createSeatedRiderGeometry(model: RiderModel, look: RiderLook, se
   const kept: number[] = []
   for (let t = 0; t < corners.length; t += 3) {
     const tri = [corners[t], corners[t + 1], corners[t + 2]]
-    if (tri.reduce((sum, corner) => sum + hidden.getX(corner), 0) / 3 > 0.5) continue
+    if (!bareHead && tri.reduce((sum, corner) => sum + hidden.getX(corner), 0) / 3 > 0.5) continue
     kept.push(...tri)
   }
   const out: Record<string, Float32Array> = {
