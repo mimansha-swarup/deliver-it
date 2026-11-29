@@ -12177,6 +12177,18 @@ On production, Hosur Road: 13.0 s pressed at once, 6.9 s after 15 s on the title
   "Order ide."; "Good to know." for "I'll remember that for the next order"; no "I have an order to
   deliver" for the aunty, and no ₹50 for the auto anna's scratch.
 
+**Far traffic moving smoothly** (asked after the first review of this branch: "vehicles far off are
+lagging"). A vehicle on rails is stepped ten times a second; between steps the picture carried it on
+straight ahead at its last speed, then set it down where the next step put it: a hop at every step
+whenever it slowed, sped up or turned, and with the game at 30 frames a second on battery, steps fall
+0.1 or 0.133 s apart. Now each copy keeps its last three steps and is drawn along that path 0.16 s in
+the past (`writeRails`, `RAIL_DELAY`, Traffic.tsx): longer than any gap between steps, so a new step
+only adds to the path beyond what's drawn. Measured frame by frame on the same runs (how much each
+moving copy's speed jumps from one frame to the next, against its mean): Hosur Road 0.245 to 0.067,
+27th Main 0.348 to 0.080. A vehicle driving properly past 75 m, stepped every other frame, is drawn
+carried on by its speed for the time it's owed, so it moves every frame (`FAR_CARRY`); one the
+player drives never is.
+
 **The bus's wheels** were 14-sided, an octagon beside the camera: 32 sides for the tyre and 20 for
 the rim, with the cylinder's own smooth normals (the bus built in code recomputed them after the
 wheels were merged in, which made every side flat). The traffic's other wheels come from the models

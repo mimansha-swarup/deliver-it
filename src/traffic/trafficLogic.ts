@@ -499,9 +499,9 @@ export type Vehicle = Mover & {
   braking?: boolean
   /**
    * On rails (`stepRail`): too far from the player to need driving properly, it follows its lane,
-   * the lights and whatever is in front of it, ten times a second, with no physics. `railSpeed` is
-   * how fast it's being drawn along, for the picture to carry it on between steps, and `railStamp`
-   * when it was last stepped, on the world's `railClock`.
+   * the lights and whatever is in front of it, ten times a second, with no physics. `railStamp` is
+   * when it was last stepped, on the world's `railClock`: the picture slides it between its last two
+   * steps (Traffic.tsx' `writeRails`). `railSpeed`: how fast it went over the last step.
    */
   rail?: boolean
   railSpeed?: number
@@ -3087,6 +3087,8 @@ export function abandonVehicle(vehicle: Vehicle) {
 
 /** One the player drives, or has left standing. */
 function stepTaken(vehicle: Vehicle, rider: ScooterState, at: { x: number; z: number }) {
+  // Never carried on in the picture as far traffic is (Traffic.tsx' `owed`): it's where the player put it.
+  vehicle.owed = 0
   if (vehicle.taken === 'driven') {
     vehicle.x = rider.x
     vehicle.z = rider.z
