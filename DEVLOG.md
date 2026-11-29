@@ -12219,6 +12219,22 @@ fading at a time. The near counts hold (at 30 s: 27th Main 9 within 30 m and 25 
 Hosur Road 20 to 23 and 49 to 51, Agara 21 to 22 and 43 to 47). This goes against "never popping in
 visibly" by choice: it was asked for once the empty road ahead was seen.
 
+**Dogs and cows that look like them, and that the rider can't pass through.**
+- **Cows** are the bull model the city events already used ("Bull" by stealth86, models/people.glb:
+  a humped zebu), repainted as Bengaluru's street cows are, pale: the hide white keeping a little of
+  the model's own shading, horns and hooves dark, the muzzle grey, picked out by where they are on
+  it; each copy tinted white, cream, grey or fawn. They were a few boxes.
+- **Dogs** are Bengaluru's pariah dog, from rounded parts instead of boxes (world/dogShape.ts):
+  deep chest, tucked belly, long neck, pricked ears, a tail curled over the back, long thin legs; a
+  standing dog for those on the move and a curled sleeping one for the footpaths. The trotting dogs'
+  legs swing in diagonal pairs, at a trot or a run (`aLeg` on the shape, `aGait` each copy,
+  StrayDogs.tsx); they used to only bob.
+- **Solid** (`addBody`, collision.ts): a cow, and the bull in the road, along their whole body (1.9 by
+  0.66 m), where a post at the middle let the rider through head and rump; every sleeping dog; and a
+  trotting dog within 6 m of the rider, moved with it each frame. A rider coming within 4 m, or
+  standing right by one, sends a dog trotting off out of the way. Ridden straight at a cow, the
+  scooter's middle stopped 0.93 m from the cow's: its half width and the scooter's radius.
+
 **The bus's wheels** were 14-sided, an octagon beside the camera: 32 sides for the tyre and 20 for
 the rim, with the cylinder's own smooth normals (the bus built in code recomputed them after the
 wheels were merged in, which made every side flat). The traffic's other wheels come from the models

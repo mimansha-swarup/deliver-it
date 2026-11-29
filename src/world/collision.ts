@@ -100,6 +100,17 @@ export function removeFootprint(world: CollisionWorld, footprint: Footprint) {
 }
 
 /** Adds a small solid post, such as a tree trunk or a lamp post. */
+/**
+ * An animal standing or lying (a cow, a sleeping dog): solid along its body, `back` to `ahead` metres
+ * along the way it faces (`heading`, its nose along +z turned about y) and `width` across. A post at
+ * its middle let the rider through its head and its rump.
+ */
+export function addBody(world: CollisionWorld, x: number, z: number, heading: number, back: number, ahead: number, width: number): Footprint | null {
+  const alongX = Math.sin(heading)
+  const alongZ = Math.cos(heading)
+  return addWall(world, [x - alongX * back, z - alongZ * back], [x + alongX * ahead, z + alongZ * ahead], width)
+}
+
 export function addPost(world: CollisionWorld, x: number, z: number, radius: number) {
   const sides = 6
   const footprint: Footprint = []

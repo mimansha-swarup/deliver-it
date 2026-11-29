@@ -17,7 +17,7 @@ import { Buildings } from './Buildings'
 import { Cables } from './Cables'
 import { CityKit } from './CityKit'
 import { placeCityKit } from './cityKitPlacement'
-import { addPost, addWall, createCollisionWorld, hasClearLine, isNearBuilding, removePost } from './collision'
+import { addBody, addPost, addWall, createCollisionWorld, hasClearLine, isNearBuilding, removePost } from './collision'
 import { DarkStores } from './DarkStoreBuilding'
 import { addDarkStorePosts, findDarkStores } from './darkStore'
 import { GrassField } from './GrassField'
@@ -68,7 +68,7 @@ import { generateRoofTanks } from './roofTanks'
 import { planHouseKit } from './houseKit'
 import { createSurfaceMap, Surface, worldSurface } from './surfaceMap'
 import { setBuildingsBack } from './buildingSetback'
-import { addPotPlants, placeStoryProps } from './storyPlacement'
+import { addPotPlants, ANIMAL_BODY, placeStoryProps } from './storyPlacement'
 import { placeLandmarks } from './landmarkPlacement'
 import { CityLandmarks } from './CityLandmarks'
 import { StoryProps } from './StoryProps'
@@ -534,6 +534,7 @@ function* buildWorld(data: MapData, holder: RapierHolder) {
   }
   // The dogs out with the lake's morning walkers sit with the street's.
   story.dog.push(...lakeLife.dogs)
+  for (const dog of lakeLife.dogs) addBody(collisions, dog.x, dog.z, dog.rotation, ...ANIMAL_BODY.dog)
   kit.splice(0, kit.length, ...kit.filter(({ piece }) => piece !== 'Prop_Planter_Single'))
   // The plants in the pots are small leafy bushes, drawn with the hedges in the tree style.
   props.bushes.push(...story.potPlants)
@@ -952,7 +953,7 @@ export function World() {
         <Part name="cityLandmarks"><CityLandmarks landmarks={cityLandmarks} /></Part>
         <Part name="cables"><Cables props={props} collisions={collisions} /></Part>
         <Part name="shops"><ShopFronts shopFronts={shopFronts} /></Part>
-        <Part name="shopPeople"><ShopPeople people={shopPeople} traffic={traffic} /><StrayDogs traffic={traffic} /></Part>
+        <Part name="shopPeople"><ShopPeople people={shopPeople} traffic={traffic} /><StrayDogs traffic={traffic} collisions={collisions} /></Part>
         <Part name="landmarks"><LandmarkSigns signs={landmarks} /></Part>
         <Part name="fuel"><FuelStations stations={fuel} tyreShops={tyreShops} /><EvChargers stations={fuel} /></Part>
         <Part name="pitches"><SportsPitches pitches={surfaceMap.pitches} /></Part>
