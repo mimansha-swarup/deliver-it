@@ -48,9 +48,16 @@ function slab(min: Vec, max: Vec, color: string, painted = false): THREE.BufferG
   return finish(new THREE.BoxGeometry(...size).translate(...centre), color, painted)
 }
 
+/**
+ * A wheel: tyre and rim, round enough to stay round beside the camera (14 sides read as an octagon
+ * up close), with the cylinder's own smooth normals: added after any part's normals are worked out
+ * again, which would make every side flat.
+ */
+const TYRE_SIDES = 32
+const RIM_SIDES = 20
 function wheel(x: number, z: number, radius: number, width: number): THREE.BufferGeometry[] {
-  const tyre = new THREE.CylinderGeometry(radius, radius, width, 14).rotateZ(Math.PI / 2).translate(x, radius, z)
-  const rim = new THREE.CylinderGeometry(radius * 0.55, radius * 0.55, width + 0.02, 10).rotateZ(Math.PI / 2).translate(x, radius, z)
+  const tyre = new THREE.CylinderGeometry(radius, radius, width, TYRE_SIDES).rotateZ(Math.PI / 2).translate(x, radius, z)
+  const rim = new THREE.CylinderGeometry(radius * 0.55, radius * 0.55, width + 0.02, RIM_SIDES).rotateZ(Math.PI / 2).translate(x, radius, z)
   return [finish(tyre, TYRE, false), finish(rim, RIM, false)]
 }
 
@@ -213,7 +220,8 @@ export function createBusGeometry(): THREE.BufferGeometry {
   }
   // Two doors on the left, the kerb side: dark glass from the step up.
   for (const z of [L - 1.8, -0.9]) parts.push(slab([-W - 0.01, 0.5, z], [-W + 0.02, 2.4, z + 1.05], GLASS))
-  // Wheels: the front pair, and a wide rear pair.
+  for (const part of parts) part.computeVertexNormals()
+  // Wheels: the front pair, and a wide rear pair, after the body's normals (see `wheel`).
   for (const x of [-W + 0.22, W - 0.22]) {
     parts.push(...wheel(x, L - 2.0, 0.5, 0.3))
     parts.push(...wheel(x, -L + 3.1, 0.5, 0.42))
@@ -221,7 +229,6 @@ export function createBusGeometry(): THREE.BufferGeometry {
   const merged = mergeGeometries(parts)
   parts.forEach((part) => part.dispose())
   if (!merged) throw new Error('Could not build a bus')
-  merged.computeVertexNormals()
   merged.computeBoundingSphere()
   return merged
 }

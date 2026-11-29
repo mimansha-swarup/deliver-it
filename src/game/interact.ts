@@ -33,19 +33,36 @@ export function clearSpots(prefix: string) {
 
 /** The spot in reach of a point to use now, or null. `room`: the room the rider is in, or null on the street. */
 export function spotInReach(x: number, z: number, room: string | null): Spot | null {
-  let best: Spot | null = null
+  return spotsInReach(x, z, room)[0]
+}
+
+const inReach: [Spot | null, Spot | null] = [null, null]
+
+/**
+ * The two spots in reach to offer, best first (by priority, then nearness), or null where there
+ * aren't two: the first is the interact key's (E), the second the other one's (Q), when two things
+ * are in reach at once (a chai stall's door beside the chai anna). Kept between calls: read it at once.
+ */
+export function spotsInReach(x: number, z: number, room: string | null): [Spot | null, Spot | null] {
+  inReach[0] = inReach[1] = null
   let bestScore = -Infinity
+  let nextScore = -Infinity
   for (const spot of spots.values()) {
     if ((spot.room ?? null) !== room) continue
     const distance = Math.hypot(spot.x - x, spot.z - z)
     if (distance > spot.radius) continue
     const score = (spot.priority ?? 0) * 100 - distance
     if (score > bestScore) {
-      best = spot
+      inReach[1] = inReach[0]
+      nextScore = bestScore
+      inReach[0] = spot
       bestScore = score
+    } else if (score > nextScore) {
+      inReach[1] = spot
+      nextScore = score
     }
   }
-  return best
+  return inReach
 }
 
 /** Places worth getting off for: an order's stop, a chai stall. `reach`: within this many metres, stopped, the get-off prompt shows. */

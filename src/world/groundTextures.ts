@@ -125,17 +125,24 @@ function heightToNormals(height: HTMLCanvasElement, strength: number): HTMLCanva
   if (!context || !outContext) return out
   const source = context.getImageData(0, 0, SIZE, SIZE).data
   const target = outContext.createImageData(SIZE, SIZE)
-  const h = (x: number, y: number) => source[(((y + SIZE) % SIZE) * SIZE + ((x + SIZE) % SIZE)) * 4] / 255
+  const data = target.data
+  // A flat loop over the million pixels (a closure, a wrap and Math.hypot for each was a third of a second of the load).
+  const scale = strength / 255
   for (let y = 0; y < SIZE; y++) {
+    const row = y * SIZE
+    const up = ((y + SIZE - 1) % SIZE) * SIZE
+    const down = ((y + 1) % SIZE) * SIZE
     for (let x = 0; x < SIZE; x++) {
-      const dx = (h(x + 1, y) - h(x - 1, y)) * strength
-      const dy = (h(x, y + 1) - h(x, y - 1)) * strength
-      const length = Math.hypot(dx, dy, 1)
-      const i = (y * SIZE + x) * 4
-      target.data[i] = (-dx / length) * 127 + 128
-      target.data[i + 1] = (dy / length) * 127 + 128
-      target.data[i + 2] = (1 / length) * 127 + 128
-      target.data[i + 3] = 255
+      const left = x === 0 ? SIZE - 1 : x - 1
+      const right = x === SIZE - 1 ? 0 : x + 1
+      const dx = (source[(row + right) * 4] - source[(row + left) * 4]) * scale
+      const dy = (source[(down + x) * 4] - source[(up + x) * 4]) * scale
+      const inverse = 1 / Math.sqrt(dx * dx + dy * dy + 1)
+      const i = (row + x) * 4
+      data[i] = -dx * inverse * 127 + 128
+      data[i + 1] = dy * inverse * 127 + 128
+      data[i + 2] = inverse * 127 + 128
+      data[i + 3] = 255
     }
   }
   outContext.putImageData(target, 0, 0)
@@ -152,11 +159,27 @@ function toTexture(canvas: HTMLCanvasElement, colour: boolean): THREE.CanvasText
   return texture
 }
 
+/**
+ * The pavers' two pictures, drawn once and kept: they don't depend on the map, so they're drawn on
+ * the title screen while it waits (`drawPaversAhead`), not in the load (a third of a second there).
+ */
+let paverPictures: { colour: HTMLCanvasElement; normals: HTMLCanvasElement } | null = null
+function getPaverPictures() {
+  paverPictures ??= { colour: drawPaverColour(), normals: heightToNormals(drawPaverHeight(), 6) }
+  return paverPictures
+}
+
+/** Draws the pavers' pictures now, if they aren't yet (the title screen calls it when idle). */
+export function drawPaversAhead() {
+  if (typeof document !== 'undefined') getPaverPictures()
+}
+
 /** The footpath's pavers: a colour picture and a normal map, repeating every PAVER_TILE metres. */
 export function createPaverTextures(): { map: THREE.CanvasTexture; normalMap: THREE.CanvasTexture } {
+  const { colour, normals } = getPaverPictures()
   return {
-    map: toTexture(drawPaverColour(), true),
-    normalMap: toTexture(heightToNormals(drawPaverHeight(), 6), false),
+    map: toTexture(colour, true),
+    normalMap: toTexture(normals, false),
   }
 }
 

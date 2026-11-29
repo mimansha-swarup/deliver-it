@@ -12,6 +12,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from 'rea
 import { useGLTF } from '@react-three/drei'
 import { liveTime } from '../game/slowMotion'
 import { useThree } from '@react-three/fiber'
+import { useLaunch } from '../game/launch'
 import { timed, timedFrame } from '../dev/frameTimes'
 import { JunctionWatch } from './JunctionWatch'
 import * as THREE from 'three'
@@ -31,7 +32,7 @@ import { getModel, TRAFFIC_MODELS_URL, TWO_WHEELERS_URL, EXTRA_PEOPLE, FLEET_MOD
 import { GAIT, HIP, IDLE_POSE, KNEE } from './gait'
 import { createWomanFrom } from './peopleShapes'
 import { createBusFromModel, createBusGeometry } from './bus'
-import { cameraDistance, isDetailed, lodCamera } from './vehicleLod'
+import { cameraDistance, isDetailed, LOD_MARGIN, lodCamera } from './vehicleLod'
 import {
   takeHonks,
   takeImpacts,
@@ -39,7 +40,13 @@ import {
   easeDensity,
   hearHorn,
   stepTraffic,
+  needsSeeding,
+  NEAR,
+  RAIL,
+  setDensity,
   type Pedestrian,
+  railDrawnAt,
+  type RailDraw,
   type TrafficWorld,
   type Vehicle,
   type VehicleKind,
@@ -199,10 +206,20 @@ type Moving = {
   braking?: boolean
   indicator?: -1 | 0 | 1
   hazard?: boolean
-  /** On rails (trafficLogic.ts' `RAIL`): drawn as its far stand-in, written only when it's stepped, and carried on between steps by `railSpeed`. */
+  /** On rails (trafficLogic.ts' `RAIL`): drawn as its far stand-in, written only when it's stepped, and carried on between steps (`writeRails`). */
   rail?: boolean
   railSpeed?: number
   railStamp?: number
+  /** Put out where the camera could see it, at this time on the `railClock`: it's dithered in over `NEAR.fade` seconds (`RAILS_SEEN_THROUGH`). */
+  fadeFrom?: number
+  /** What its last step on rails left to draw it by (`writeRails`). */
+  railDraw?: RailDraw
+  /**
+   * Driving properly but far off (trafficLogic.ts' `FAR_FULL`), it's stepped every other frame: `owed`
+   * is the time not yet stepped, and it's drawn carried on by its `speed` for that long, so it moves
+   * every frame and not every other.
+   */
+  owed?: number
   /** A walker far from the player, stepped ten times a second: written again only when `farStamp` changes. */
   far?: boolean
   farStamp?: number
@@ -287,6 +304,9 @@ function writeNearest(instances: THREE.InstancedMesh, items: Moving[], reach: nu
   if (instances.instanceColor) instances.instanceColor.needsUpdate = true
 }
 
+/** The most time a vehicle stepped every other frame is carried on by, in seconds (a frame or two). */
+const FAR_CARRY = 0.06
+
 /** Traffic waiting off the map (quiet hours) sits a million metres away: nothing past this is drawn. */
 const NOWHERE = 5000
 
@@ -305,8 +325,12 @@ function writePacked(instances: THREE.InstancedMesh, items: Moving[], reach: num
     if (item.hidden || item.rail || (isSeatedRider && item.riderOff)) continue
     const near = from > 0 ? !isDetailed(item, from) : reach === Infinity || isDetailed(item, reach)
     if (!near || Math.abs(item.x) > NOWHERE) continue
+    // On a frame it wasn't stepped (far off, stepped every other frame), carried on by the time it's owed.
+    const ahead = !item.rotation && item.owed && item.speed ? item.speed * Math.min(item.owed, FAR_CARRY) : 0
+    const x = item.x + Math.sin(item.heading) * ahead
+    const z = item.z + Math.cos(item.heading) * ahead
     // On a raised footpath, on top of it. Up on a flyover, its lift is the deck's height: no footpath below lifts it.
-    transform.position.set(item.x, (item.deck ? ROAD_HEIGHT : Math.max(ROAD_HEIGHT, groundLift.at(item.x, item.z))) + item.lift, item.z)
+    transform.position.set(x, (item.deck ? ROAD_HEIGHT : Math.max(ROAD_HEIGHT, groundLift.at(x, z))) + item.lift, z)
     if (item.rotation) transform.quaternion.set(...item.rotation)
     // A two-wheeler leans about the line its tyres stand on (Euler XYZ turns about z, its length, first).
     else transform.rotation.set(0, item.heading, item.lean ? -item.lean : 0)
@@ -332,32 +356,63 @@ function writePacked(instances: THREE.InstancedMesh, items: Moving[], reach: num
 /** The traffic's own time, in seconds (the world's `railClock`): vehicles on rails are carried on from their last step by it, in the shader. */
 const railClock = { value: 0 }
 
+/** Steps on rails are a tenth of a second apart: one taken longer or shorter than this is slid over this at most or least, in seconds. */
+/**
+ * A copy on rails is drawn from its newest step carried on along its length at its speed (at most
+ * `RAIL.carryMost` seconds' worth), plus a correction that fades away (`RAIL.fixFade` seconds): the
+ * difference, when the step came, between where it was drawn and where the step put it. So it is
+ * never behind and never jumps: a step that disagrees with how it was drawn is glided into.
+ */
+const RAIL_FIX_MOST = 6
+
 /**
  * The vehicles on rails, each in its own place in the list (a copy that isn't on rails is shrunk to
  * nothing): only the ones stepped since they were last written are written again, a few each
- * frame. `written` remembers each copy's last step. With each goes its speed and the time of that
- * step (`aRail`), and the shader moves it on along its length until the next.
+ * frame (`stamps` remembers each copy's last step). Each is written at its newest place with its
+ * speed and when (`aRailMove`) and its correction in its own frame (`aRailFix`): see `railDrawnAt`.
+ * What's written is kept on the vehicle (`railDraw`), for the next step's correction and for the
+ * traffic to set it down exactly there when it comes off its rails.
  */
-function writeRails(instances: THREE.InstancedMesh, items: Moving[], written: Float32Array, rail: THREE.InstancedBufferAttribute, signal: THREE.InstancedBufferAttribute | null) {
+function writeRails(instances: THREE.InstancedMesh, items: Moving[], stamps: Float32Array, move: THREE.InstancedBufferAttribute, fixes: THREE.InstancedBufferAttribute, fade: THREE.InstancedBufferAttribute, signal: THREE.InstancedBufferAttribute | null) {
   let changed = false
   for (let index = 0; index < items.length; index++) {
     const item = items[index]
     const shown = item.rail === true && !item.hidden && Math.abs(item.x) < NOWHERE
     const stamp = shown ? (item.railStamp ?? 0) : -1
-    if (written[index] === stamp) continue
-    written[index] = stamp
+    if (stamps[index] === stamp) continue
+    stamps[index] = stamp
     changed = true
+    let fixX = 0
+    let fixZ = 0
+    if (shown) {
+      // Where it was drawn a moment ago: on its rails, from its last step; just off a full drive, where it is.
+      const before = item.railDraw
+      if (before && stamp - before.stamp < 1) {
+        const [drawnX, drawnZ] = railDrawnAt(before, stamp)
+        fixX = drawnX - item.x
+        fixZ = drawnZ - item.z
+        if (Math.hypot(fixX, fixZ) > RAIL_FIX_MOST) fixX = fixZ = 0
+      }
+      item.railDraw = { stamp, x: item.x, z: item.z, heading: item.heading, speed: item.railSpeed ?? 0, fixX, fixZ }
+    } else item.railDraw = undefined
+    // The correction in its own frame (three's turn about y, undone).
+    const cos = Math.cos(item.heading)
+    const sin = Math.sin(item.heading)
     transform.position.set(item.x, ROAD_HEIGHT + item.lift, item.z)
     transform.rotation.set(0, item.heading, 0)
     transform.scale.setScalar(shown ? 1 : 0)
     transform.updateMatrix()
     instances.setMatrixAt(index, transform.matrix)
-    rail.setXY(index, shown ? (item.railSpeed ?? 0) : 0, stamp)
+    move.setXY(index, shown ? (item.railSpeed ?? 0) : 0, stamp)
+    fixes.setXY(index, fixX * cos - fixZ * sin, fixX * sin + fixZ * cos)
+    fade.setX(index, item.fadeFrom ?? -1)
     if (signal) signal.setXYZ(index, item.braking ? 1 : 0, 0, 0)
   }
   if (!changed) return
   instances.instanceMatrix.needsUpdate = true
-  rail.needsUpdate = true
+  move.needsUpdate = true
+  fixes.needsUpdate = true
+  fade.needsUpdate = true
   if (signal) signal.needsUpdate = true
 }
 
@@ -444,19 +499,23 @@ function MovingInstances({
     return attribute
   }, [seatedRider, items.length, geometry])
 
-  // On rails: each copy's speed and when it was last stepped (`aRail`), and what was last written of each.
+  // On rails: each copy's speed and step time (`aRailMove`), its correction (`aRailFix`), its fade-in (`aRailFade`), and its last step written.
   const rail = useMemo(() => {
     if (!rails || items.length === 0) return null
-    const attribute = new THREE.InstancedBufferAttribute(new Float32Array(items.length * 2), 2)
-    attribute.setUsage(THREE.DynamicDrawUsage)
-    geometry.setAttribute('aRail', attribute)
-    return { attribute, written: new Float32Array(items.length).fill(-2) }
+    const move = new THREE.InstancedBufferAttribute(new Float32Array(items.length * 2), 2)
+    const fixes = new THREE.InstancedBufferAttribute(new Float32Array(items.length * 2), 2)
+    const fade = new THREE.InstancedBufferAttribute(new Float32Array(items.length).fill(-1), 1)
+    for (const attribute of [move, fixes, fade]) attribute.setUsage(THREE.DynamicDrawUsage)
+    geometry.setAttribute('aRailMove', move)
+    geometry.setAttribute('aRailFix', fixes)
+    geometry.setAttribute('aRailFade', fade)
+    return { move, fixes, fade, stamps: new Float32Array(items.length).fill(-2) }
   }, [rails, items.length, geometry])
 
   useFrame(({ clock }) => {
     if (!mesh.current) return
     if (rail) {
-      writeRails(mesh.current, items, rail.written, rail.attribute, signal)
+      writeRails(mesh.current, items, rail.stamps, rail.move, rail.fixes, rail.fade, signal)
       if (material.current) updateReflection(material.current)
       return
     }
@@ -926,15 +985,33 @@ const LAMPS_SEEN_THROUGH = seeThrough((shader) => {
   addLampGlow(shader)
   addWindowGlass(shader)
 })
-/** A far stand-in on rails: as any with lamps, and moved on along its length by its speed since its last step (at most a quarter of a second's worth, if a step is late). */
+/** A far stand-in on rails: as any with lamps, drawn as `railDrawnAt` says (from its newest step, carried on, with a fading correction), and faded in if it was put out in sight. */
 const RAILS_SEEN_THROUGH = seeThrough((shader) => {
   tintPaintOnly(shader)
   addLampGlow(shader)
   addWindowGlass(shader)
   shader.uniforms.uRailClock = railClock
   shader.vertexShader = shader.vertexShader
-    .replace('void main() {', 'attribute vec2 aRail;\nuniform float uRailClock;\nvoid main() {')
-    .replace('#include <begin_vertex>', '#include <begin_vertex>\n  transformed.z += aRail.x * clamp(uRailClock - aRail.y, 0.0, 0.25);')
+    .replace('void main() {', 'attribute vec2 aRailMove;\nattribute vec2 aRailFix;\nattribute float aRailFade;\nuniform float uRailClock;\nvarying float vRailKept;\nvoid main() {')
+    .replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+  {
+    float railAge = max(uRailClock - aRailMove.y, 0.0);
+    transformed.z += aRailMove.x * min(railAge, ${RAIL.carryMost.toFixed(3)});
+    transformed.xz += aRailFix * exp(-railAge / ${RAIL.fixFade.toFixed(3)});
+    // Put out in the camera's sight: whole after NEAR.fade seconds (-1: always whole).
+    vRailKept = aRailFade < 0.0 ? 1.0 : clamp((uRailClock - aRailFade) / ${NEAR.fade.toFixed(2)}, 0.0, 1.0);
+  }`,
+    )
+  // Faded in by dithering, as the camera's see-through is (camera/seeThrough.ts), in a pattern of its own so the two don't line up.
+  shader.fragmentShader = shader.fragmentShader
+    .replace('void main() {', 'varying float vRailKept;\nvoid main() {')
+    .replace(
+      '#include <clipping_planes_fragment>',
+      `#include <clipping_planes_fragment>
+  if (vRailKept < 1.0 && vRailKept < fract(52.9829189 * fract(dot(gl_FragCoord.xy + vec2(17.0, 31.0), vec2(0.00583715, 0.06711056))))) discard;`,
+    )
 })
 const SEEN_THROUGH = seeThrough()
 
@@ -1381,15 +1458,20 @@ export function Traffic({
     [bodies, people],
   )
 
-  useFrame((_, delta) => {
+  useFrame(({ camera }, delta) => {
     const rider = scooter.current
-    // Busier at the rush hours, quiet at night (duty.ts).
-    easeDensity(world, trafficShare(liveSky.hours), delta)
+    // Busier at the rush hours, quiet at night (duty.ts). The first traffic out is the hour's, at once.
+    if (world.lastAt) easeDensity(world, trafficShare(liveSky.hours), delta)
+    else setDensity(world, trafficShare(liveSky.hours))
+    // What the camera sees, so traffic comes and goes only out of its sight (trafficLogic.ts, `NEAR`).
+    setTrafficView(world, camera)
     // Traffic's lamps come up with the dark (vehicleLamps.ts).
     lampUniforms.uLampNight.value = liveSky.look.night
     // Slowed with the rider's own vehicle for the moment after a crash (game/slowMotion.ts).
     const walkers = Math.round(pedestrians * peopleShare(liveSky.hours))
-    timed('traffic AI', () => stepTraffic(world, rider, vehicles, walkers, Math.min(delta, MAX_STEP) * liveTime.scale, nearVehicles))
+    // Under the loading cover the traffic is put out once and then held as it stands, so the player
+    // first sees it where it was placed round them, not seconds later and driven off.
+    if (needsSeeding(world, rider) || !useLaunch.getState().covered) timed('traffic AI', () => stepTraffic(world, rider, vehicles, walkers, Math.min(delta, MAX_STEP) * liveTime.scale, nearVehicles, detail + LOD_MARGIN + ALWAYS_SLACK))
     railClock.value = world.railClock
     // The player's horn is heard by people in the road; and what people make of the riding is said (people/reactions.ts).
     if (liveHorn.at !== heardHorn.current) {
@@ -1401,7 +1483,7 @@ export function Traffic({
     // Debug: the traffic, for checking from the console that no two vehicles overlap.
     if (isDebug()) {
       const debug = window as unknown as { __deliverItTraffic?: unknown; __deliverItCounts?: unknown }
-      debug.__deliverItTraffic = { vehicles: inPlay, people }
+      debug.__deliverItTraffic = { vehicles: inPlay, people, world }
       // Who is out, by how far from the player: for the benchmark's report (scripts/traffic_bench.mjs).
       debug.__deliverItCounts ??= () => {
         const band = <T extends { x: number; z: number }>(items: T[], test: (item: T) => boolean) =>
@@ -1513,6 +1595,29 @@ export function Traffic({
       <CarHeadlights items={inPlay} count={carLights} />
     </>
   )
+}
+
+/** Everything within the detailed models' reach of the camera (and its margin), and this many metres more, drives properly (trafficLogic.ts' `chooseModes`). */
+const ALWAYS_SLACK = 2
+
+const viewDirection = new THREE.Vector3()
+/** Half the camera's view across is widened by this, in radians, so what's just off the edge of the screen counts as seen. */
+const VIEW_MARGIN = 0.2
+
+/** Hands the camera's place and the way it looks, on the ground, to the traffic (`TrafficWorld.view`). */
+function setTrafficView(world: TrafficWorld, camera: THREE.Camera) {
+  camera.getWorldDirection(viewDirection)
+  const flat = Math.hypot(viewDirection.x, viewDirection.z) || 1
+  const perspective = camera as THREE.PerspectiveCamera
+  const halfUp = THREE.MathUtils.degToRad((perspective.fov ?? 60) / 2)
+  const halfAcross = Math.atan(Math.tan(halfUp) * (perspective.aspect ?? 16 / 9))
+  const view = world.view
+  view.x = camera.position.x
+  view.z = camera.position.z
+  view.dirX = viewDirection.x / flat
+  view.dirZ = viewDirection.z / flat
+  view.cosHalf = Math.cos(Math.min(Math.PI * 0.48, halfAcross + VIEW_MARGIN))
+  view.known = true
 }
 
 // Models aren't preloaded here: the title screen's loader downloads them (src/game/preload.ts).

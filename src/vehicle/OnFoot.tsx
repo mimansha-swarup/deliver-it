@@ -2,7 +2,7 @@ import { useEffect, useRef, type RefObject } from 'react'
 import { timedFrame } from '../dev/frameTimes'
 import { borrow, driveOffer, followWanted } from '../game/borrow'
 import { useGameStore } from '../game/gameStore'
-import { isNearInterest, spotInReach } from '../game/interact'
+import { isNearInterest, spotsInReach } from '../game/interact'
 import { isKey } from '../game/keyBindings'
 import { setPrompt } from '../game/prompts'
 import { liveRoom, roomMover } from '../game/rooms'
@@ -11,6 +11,8 @@ import type { CollisionWorld } from '../world/collision'
 import { getOff, getOn, getTravelSpeed, isAfoot, isBesideVehicle, scooterLevel, type ScooterState } from './ScooterController'
 import { UP_ON_DECK } from '../world/transitPlacement'
 import { liveVehicle } from './vehicleCatalog'
+
+const NOTHING_IN_REACH = [null, null] as const
 
 /** `useFrame`, timed under its step for `?debug=2` (dev/frameTimes.ts). */
 const useFrame = timedFrame('rider and vehicle')
@@ -89,8 +91,10 @@ export function OnFoot({ scooter, collisions, deckCollisions }: { scooter: RefOb
     }
     followWanted(state)
 
-    const spot = state.rider.phase === 'afoot' && !liveRoom.frozen ? spotInReach(state.rider.x, state.rider.z, liveRoom.kind) : null
+    const [spot, other] = state.rider.phase === 'afoot' && !liveRoom.frozen ? spotsInReach(state.rider.x, state.rider.z, liveRoom.kind) : NOTHING_IN_REACH
     setPrompt('interact', spot ? { action: 'interact', text: spot.text, run: spot.run, priority: 2 } : null)
+    // Two things in reach (the chai anna beside the stall's door): the other on its own key, shown beside.
+    setPrompt('interactAlt', other ? { action: 'interactAlt', text: other.text, run: other.run, priority: 1.5 } : null)
   })
 
   return null

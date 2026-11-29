@@ -427,7 +427,7 @@ export function Scooter({
     liveCrash.dark = state.recoverDark
     // The box: on its rack, or loose in the road after a crash, where the controller has thrown it.
     const bag = state.bag
-    const bagLoose = bag.loose && ownScooter
+    const bagLoose = bag.loose && ownScooter && tuning.box
     if (rackBox.current) rackBox.current.visible = !bagLoose
     if (looseBox.current) {
       looseBox.current.visible = bagLoose

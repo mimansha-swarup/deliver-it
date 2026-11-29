@@ -17,7 +17,7 @@ import { Buildings } from './Buildings'
 import { Cables } from './Cables'
 import { CityKit } from './CityKit'
 import { placeCityKit } from './cityKitPlacement'
-import { addPost, addWall, createCollisionWorld, hasClearLine, isNearBuilding, removePost } from './collision'
+import { addBody, addPost, addWall, createCollisionWorld, hasClearLine, isNearBuilding, removePost } from './collision'
 import { DarkStores } from './DarkStoreBuilding'
 import { addDarkStorePosts, findDarkStores } from './darkStore'
 import { GrassField } from './GrassField'
@@ -68,7 +68,7 @@ import { generateRoofTanks } from './roofTanks'
 import { planHouseKit } from './houseKit'
 import { createSurfaceMap, Surface, worldSurface } from './surfaceMap'
 import { setBuildingsBack } from './buildingSetback'
-import { addPotPlants, placeStoryProps } from './storyPlacement'
+import { addPotPlants, ANIMAL_BODY, placeStoryProps } from './storyPlacement'
 import { placeLandmarks } from './landmarkPlacement'
 import { CityLandmarks } from './CityLandmarks'
 import { StoryProps } from './StoryProps'
@@ -101,6 +101,7 @@ import { Transit } from './Transit'
 import { fillEmptyPlots } from './infillPlots'
 import { WarmAssets } from './WarmAssets'
 import { markLoad, startLaps } from '../dev/loadTimeline'
+import { runAhead } from './madeAhead'
 import { Hoardings } from './Hoardings'
 import { StiltParking } from './StiltParking'
 import { StreetLife } from './StreetLife'
@@ -111,6 +112,8 @@ import { addParkedCarWalls, markParkedOnLanes, parkedFootprints, planStreetParki
 
 /** A door the rider walks in at is kept clear this far round it, and this far either side of the walk to it from the road, in metres. */
 const DOORWAY = { clear: 3, path: 1.6 }
+/** Doors are filed in squares this wide, in metres, for `inDoorway`. */
+const DOOR_CELL = 16
 
 /** Cars parked along the kerb are drawn this far, in metres: further than those under buildings, as they're in the open. */
 const STREET_PARKING_DRAW = 150
@@ -196,6 +199,11 @@ function planAhead() {
     const run = () => {
       if (built !== build) return
       if (advanceWorld(build)) setTimeout(run, 0)
+      // Planned: the parts' heaviest shapes next, while Play still hasn't been pressed (madeAhead.ts).
+      else if (build.world) {
+        const { world } = build
+        runAhead({ roads: data.roads, collisions: world.collisions, isInCorner: world.edges.isInCorner, sites: world.sites, surface: world.surfaceMap, flyovers: world.flyovers }, () => !useLaunch.getState().requested)
+      }
       else if (build.waiting && !build.world) {
         void loadRapier().then((rapier) => {
           build.holder.rapier = rapier
@@ -430,9 +438,23 @@ function* buildWorld(data: MapData, holder: RapierHolder) {
       .filter(({ type }) => type === 'chai' || type === 'darshini')
       .map(({ x, z, rotation }) => ({ x: x + Math.sin(rotation) * 0.9, z: z + Math.cos(rotation) * 0.9, fromX: x + Math.sin(rotation) * 9, fromZ: z + Math.cos(rotation) * 9 })),
   ]
+  // Each door is filed in the squares its walk and clear space reach, so a point is checked against the few
+  // doors near it, not all 700 (asked of some 40,000 trees, poles, scooters and people, it was half a second).
+  const doorGrid = new Map<number, typeof doorways>()
+  const doorReach = Math.max(DOORWAY.clear, DOORWAY.path + 1.2) + 0.5
+  const doorKey = (cellX: number, cellZ: number) => (cellX + 5000) * 10000 + (cellZ + 5000)
+  for (const door of doorways) {
+    for (let cellX = Math.floor((Math.min(door.x, door.fromX) - doorReach) / DOOR_CELL); cellX <= Math.floor((Math.max(door.x, door.fromX) + doorReach) / DOOR_CELL); cellX++) {
+      for (let cellZ = Math.floor((Math.min(door.z, door.fromZ) - doorReach) / DOOR_CELL); cellZ <= Math.floor((Math.max(door.z, door.fromZ) + doorReach) / DOOR_CELL); cellZ++) {
+        const key = doorKey(cellX, cellZ)
+        const cell = doorGrid.get(key)
+        if (cell) cell.push(door)
+        else doorGrid.set(key, [door])
+      }
+    }
+  }
   const inDoorway = (x: number, z: number, clear: number = DOORWAY.clear, path: number = DOORWAY.path) =>
-    doorways.some((door) => {
-      if (Math.abs(x - door.x) > 40 || Math.abs(z - door.z) > 40) return false
+    (doorGrid.get(doorKey(Math.floor(x / DOOR_CELL), Math.floor(z / DOOR_CELL))) ?? []).some((door) => {
       if (Math.hypot(x - door.x, z - door.z) < clear) return true
       const wayX = door.fromX - door.x
       const wayZ = door.fromZ - door.z
@@ -512,6 +534,7 @@ function* buildWorld(data: MapData, holder: RapierHolder) {
   }
   // The dogs out with the lake's morning walkers sit with the street's.
   story.dog.push(...lakeLife.dogs)
+  for (const dog of lakeLife.dogs) addBody(collisions, dog.x, dog.z, dog.rotation, ...ANIMAL_BODY.dog)
   kit.splice(0, kit.length, ...kit.filter(({ piece }) => piece !== 'Prop_Planter_Single'))
   // The plants in the pots are small leafy bushes, drawn with the hedges in the tree style.
   props.bushes.push(...story.potPlants)
@@ -930,7 +953,7 @@ export function World() {
         <Part name="cityLandmarks"><CityLandmarks landmarks={cityLandmarks} /></Part>
         <Part name="cables"><Cables props={props} collisions={collisions} /></Part>
         <Part name="shops"><ShopFronts shopFronts={shopFronts} /></Part>
-        <Part name="shopPeople"><ShopPeople people={shopPeople} traffic={traffic} /><StrayDogs traffic={traffic} /></Part>
+        <Part name="shopPeople"><ShopPeople people={shopPeople} traffic={traffic} /><StrayDogs traffic={traffic} collisions={collisions} /></Part>
         <Part name="landmarks"><LandmarkSigns signs={landmarks} /></Part>
         <Part name="fuel"><FuelStations stations={fuel} tyreShops={tyreShops} /><EvChargers stations={fuel} /></Part>
         <Part name="pitches"><SportsPitches pitches={surfaceMap.pitches} /></Part>

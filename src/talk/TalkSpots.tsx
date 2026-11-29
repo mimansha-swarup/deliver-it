@@ -3,6 +3,7 @@ import { useGLTF } from '@react-three/drei'
 import { timedFrame } from '../dev/frameTimes'
 import { lifeCounts } from '../dev/lifeCounts'
 import { doorsteps } from '../game/doorsteps'
+import { liveShot } from '../game/livePlayer'
 import { eateries } from '../game/eateries'
 import { useGameStore } from '../game/gameStore'
 import { clearSpots, setSpot } from '../game/interact'
@@ -41,8 +42,10 @@ const useFrame = timedFrame('missions and markers')
 const BODIES = ['man', 'teen', ...EXTRA_PEOPLE] as const
 /** People are drawn within this of the rider, and can be talked to within `TALK` of them, in metres. */
 const DRAWN = 65
-const TALK = 2.4
+const TALK = 2.5
 const CHECK_EVERY = 0.25
+/** Someone is in front of the rider when the way to them is within this cosine of the way the rider faces (about 60° either side). */
+const FACING = 0.5
 /** They turn to face a rider on foot this near, this fast (radians a second). */
 const NOTICE = { within: 7, turn: 3 }
 /** A lift ends, and a race is won, this near the place, in metres; a lift also needs the rider nearly stopped (m/s). */
@@ -118,6 +121,41 @@ function planStanding(stores: DarkStore[], collisions: CollisionWorld): Standing
   return standing
 }
 
+/** The two-shot while a talk is on: side-on to the rider and the person, from this far off their middle, in metres, with this much room round the camera. */
+const TWO_SHOT = { distance: 3.8, clearance: 0.5 }
+
+/**
+ * Frames the rider and whoever they're talking to side-on, as the hand-over frames rider and customer
+ * (FollowCamera.tsx eases across to it and back): from whichever side has room for a camera.
+ */
+function frameTalk(me: { x: number; z: number }, them: { x: number; z: number }, collisions: CollisionWorld) {
+  const lookX = (me.x + them.x) / 2
+  const lookZ = (me.z + them.z) / 2
+  const awayX = them.x - me.x
+  const awayZ = them.z - me.z
+  const length = Math.hypot(awayX, awayZ) || 1
+  for (const side of [1, -1]) {
+    const cameraX = lookX + (awayZ / length) * side * TWO_SHOT.distance
+    const cameraZ = lookZ - (awayX / length) * side * TWO_SHOT.distance
+    const clear = !isNearBuilding(collisions, cameraX, cameraZ, TWO_SHOT.clearance)
+    if (clear || side === -1) {
+      liveShot.cameraX = cameraX
+      liveShot.cameraZ = cameraZ
+    }
+    if (clear) break
+  }
+  liveShot.lookX = lookX
+  liveShot.lookZ = lookZ
+  liveShot.active = true
+  liveShot.by = 'talk'
+}
+
+/** Turns a rider on foot to face whoever they're about to talk to, and gives back where that person stands. */
+function faceThem(state: ScooterState, them: { x: number; z: number }): { x: number; z: number } {
+  if (state.rider.phase === 'afoot') state.rider.heading = Math.atan2(them.x - state.rider.x, them.z - state.rider.z)
+  return { x: them.x, z: them.z }
+}
+
 /** The road point nearest a place, for the map's waypoint. */
 function nearestNode(graph: RoadGraph, x: number, z: number): number {
   let best = 0
@@ -165,6 +203,9 @@ export function TalkSpots({ scooter, world, stores, collisions, graph }: { scoot
   const sinceAuto = useRef(AUTO.rest)
   /** Who is being talked to: the aunty's own stop is where her lift starts from. */
   const talkingTo = useRef<Standing | null>(null)
+  /** Where whoever is being talked to stands, for the two-shot, and whether the shot is this talk's to end. */
+  const talkWith = useRef<{ x: number; z: number } | null>(null)
+  const framing = useRef(false)
   const riding = useRef<Standing | null>(null)
 
   useEffect(() => watchTalk(), [])
@@ -211,6 +252,17 @@ export function TalkSpots({ scooter, world, stores, collisions, graph }: { scoot
     const afoot = isAfoot(state)
     const me = state.rider.phase === 'on' ? state : state.rider
     const step = Math.min(delta, 0.1)
+
+    // The two-shot: while a talk's card is up, rider and person side-on; back behind the rider when it goes.
+    const card = useTalk.getState().card
+    if (card && !framing.current && talkWith.current) {
+      frameTalk(me, talkWith.current, collisions)
+      framing.current = true
+    } else if (!card && framing.current) {
+      if (liveShot.by === 'talk') liveShot.active = false
+      framing.current = false
+      talkWith.current = null
+    }
 
     // A race against the clock: it runs every frame, so the seconds are true.
     const trial = talkLive.trial
@@ -327,15 +379,19 @@ export function TalkSpots({ scooter, world, stores, collisions, graph }: { scoot
     const talking = useTalk.getState().card !== null
     const open = afoot && !liveRoom.kind && !talking
     for (const one of drawn) {
-      const reach = open && !one.person.hidden && Math.hypot(one.person.x - me.x, one.person.z - me.z) < TALK + 3
-      setSpot(`talk:${one.key}`, reach ? { x: one.person.x, z: one.person.z, radius: TALK, text: one.character.prompt, run: () => { talkingTo.current = one; openTalk(one.character) } } : null)
+      const away = Math.hypot(one.person.x - me.x, one.person.z - me.z)
+      const reach = open && !one.person.hidden && away < TALK + 3
+      // In front of the rider, the talk comes first (E), before a door beside them (the chai stall's): out
+      // of the corner of their eye it's still offered, second (Q).
+      const ahead = away > 0.01 && ((one.person.x - me.x) * Math.sin(me.heading) + (one.person.z - me.z) * Math.cos(me.heading)) / away > FACING
+      setSpot(`talk:${one.key}`, reach ? { x: one.person.x, z: one.person.z, radius: TALK, priority: ahead ? 1 : -0.5, text: one.character.prompt, run: () => { talkingTo.current = one; talkWith.current = faceThem(scooter.current, one.person); openTalk(one.character) } } : null)
     }
     // The guard stands at the gate already (SocietyGate.tsx): a talk when there's no delivery to sign in (that spot outranks this one).
     const society = doorsteps.society
     const guard = characterAt('societyGate')
     if (society && guard) {
       const reach = open && Math.hypot(society.guard.x - me.x, society.guard.z - me.z) < 6
-      setSpot('talk:guard', reach ? { x: society.guard.x, z: society.guard.z, radius: 2.8, priority: -1, text: guard.prompt, run: () => { talkingTo.current = null; openTalk(guard) } } : null)
+      setSpot('talk:guard', reach ? { x: society.guard.x, z: society.guard.z, radius: 2.8, priority: -1, text: guard.prompt, run: () => { talkingTo.current = null; talkWith.current = faceThem(scooter.current, society.guard); openTalk(guard) } } : null)
     }
   })
 

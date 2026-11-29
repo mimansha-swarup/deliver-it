@@ -1,4 +1,4 @@
-import { addPost, isNearBuilding, type CollisionWorld } from './collision'
+import { addBody, addPost, isNearBuilding, type CollisionWorld } from './collision'
 import type { Gate } from './houseKit'
 import type { LineFeature } from './mapData'
 import { createRandom, nearestRoadPiece, PointGrid, type Prop, type RoadIndex, type RoadsideProps } from './props'
@@ -16,6 +16,12 @@ import { isInsideBounds } from './worldUtils'
  * a street is the same on every visit, all checked on the surface map (surfaceMap.ts) and kept
  * clear of what's already there, and all drawn as instanced shapes (StoryProps.tsx).
  */
+
+/**
+ * How much of an animal is solid, from its middle: metres back, metres ahead (its nose along +z) and
+ * its width. The cow is the bull model's size (1.94 m long, 0.66 m wide), the dog the sleeping dog's.
+ */
+export const ANIMAL_BODY: Record<'cow' | 'dog', [back: number, ahead: number, width: number]> = { cow: [0.95, 0.95, 0.66], dog: [0.3, 0.42, 0.34] }
 
 export type StoryKind = 'dog' | 'cow' | 'chairs' | 'pots' | 'garbage' | 'cycle' | 'newspapers' | 'transformer' | 'cable'
 export const STORY_KINDS: StoryKind[] = ['dog', 'cow', 'chairs', 'pots', 'garbage', 'cycle', 'newspapers', 'transformer', 'cable']
@@ -134,7 +140,12 @@ export function placeStoryProps({
           const count = random() < 0.3 ? 2 : 1
           for (let dog = 0; dog < count; dog++) {
             const spot = at(along + dog * 1.4, piece.width / 2 + footpath * (BY_THE_WALL - 0.15 * dog), side)
-            if (fits(spot.x, spot.z, 0.5, 'pedestrian')) put('dog', { ...spot, rotation: facing(side) + Math.PI / 2 + (random() - 0.5) * 1.2, variation: random() })
+            if (fits(spot.x, spot.z, 0.5, 'pedestrian')) {
+              const dog = { ...spot, rotation: facing(side) + Math.PI / 2 + (random() - 0.5) * 1.2, variation: random() }
+              put('dog', dog)
+              // Solid, as a sleeping dog is to a wheel or a foot: nobody rides through it (`ANIMAL_BODY`).
+              addBody(collisions, dog.x, dog.z, dog.rotation, ...ANIMAL_BODY.dog)
+            }
           }
         }
       }
@@ -143,7 +154,11 @@ export function placeStoryProps({
         if (random() < STORY.cowChance) {
           // At the kerb, grazing on whatever's there, half on the footpath.
           const spot = at(along, piece.width / 2 + Math.min(footpath, 2) * 0.5 + 0.2, side)
-          if (fits(spot.x, spot.z, 0.9, 'pedestrian')) put('cow', { ...spot, rotation: facing(side) + Math.PI / 2 + (random() - 0.5) * 0.5, variation: random() }, 0.8)
+          if (fits(spot.x, spot.z, 0.9, 'pedestrian')) {
+            const cow = { ...spot, rotation: facing(side) + Math.PI / 2 + (random() - 0.5) * 0.5, variation: random() }
+            put('cow', cow)
+            addBody(collisions, cow.x, cow.z, cow.rotation, ...ANIMAL_BODY.cow)
+          }
         }
       }
       if (garbageDue <= 0) {

@@ -62,6 +62,8 @@ pageOpen()
 // Frames are drawn when the pacing asks for them (game/framePacing.ts), not on every refresh of the screen.
 startFramePacing()
 
+const SHADER_CHECK = import.meta.env.DEV || (typeof location !== 'undefined' && new URLSearchParams(location.search).has('shadercheck'))
+
 /** The sky and haze before the sky's own colours take over, a frame after start. */
 const SKY_COLOR = '#e3dbc4'
 
@@ -153,7 +155,10 @@ function App() {
     <>
       <ErrorBoundary>
         {/* No antialiasing here: everything is drawn through PostEffects, which antialiases its own picture. */}
-        <Canvas frameloop="demand" shadows="percentage" dpr={pixelRatio} camera={{ fov: 60, near: 0.5, far: 1500 }} gl={{ antialias: false }}>
+        {/* Shaders aren't checked for errors outside the dev server (or `?shadercheck`): asking for a shader's
+            log waits for it to finish compiling, which made every one of the game's few hundred compile in turn
+            and was a second of the load. A broken one draws nothing, which is seen without a log. */}
+        <Canvas frameloop="demand" shadows="percentage" dpr={pixelRatio} camera={{ fov: 60, near: 0.5, far: 1500 }} gl={{ antialias: false }} onCreated={({ gl }) => { gl.debug.checkShaderErrors = SHADER_CHECK }}>
           <color attach="background" args={[SKY_COLOR]} />
           <fog attach="fog" args={[SKY_COLOR, 520, 1300]} />
           <ViewDistance />

@@ -10,7 +10,11 @@ import { liveSky } from '../game/livePlayer'
 import { QUALITY_PRESETS } from '../game/qualitySettings'
 import { StreamedChunks } from './StreamedChunks'
 import { patchAsphalt, patchPavers, type AsphaltUniforms } from './groundShaders'
-import { createDecalAtlas, createPaverTextures } from './groundTextures'
+import { createDecalAtlas, createPaverTextures, drawPaversAhead } from './groundTextures'
+import { aheadTasks } from './madeAhead'
+
+// The footpaths' pictures need no map, but are drawn with the rest on the title screen (madeAhead.ts).
+aheadTasks.push(drawPaversAhead)
 import { DECAL_COLUMNS, DECAL_ROWS, STREET } from './streetEdgeConfig'
 import { CONCRETE_PHOTO, createPlasterMaterial, preparePlasterPhoto } from './plaster'
 import type { StreetEdges as Edges } from './streetEdgeGeometry'

@@ -14,7 +14,8 @@ import { createPerson } from '../traffic/person'
 import { People } from '../traffic/Traffic'
 import { closeLanes, isPlainRoad, setObstacle, type Pedestrian, type TrafficWorld } from '../traffic/trafficLogic'
 import { createBrokenBus, createDigSite, createWeddingCar } from './cityEventShapes'
-import { addPost, addWall, removeFootprint, removePost, type CollisionWorld, type Footprint } from './collision'
+import { addBody, addWall, removeFootprint, type CollisionWorld, type Footprint } from './collision'
+import { ANIMAL_BODY } from './storyPlacement'
 import { setClosedLinks, type RoadGraph } from './roadGraph'
 
 /** `useFrame`, timed under its step for `?debug=2` (dev/frameTimes.ts). */
@@ -106,8 +107,9 @@ function stage(kind: CityEventKind, traffic: TrafficWorld, collisions: Collision
       const wall = addWall(collisions, [x - dirX * 5.2, z - dirZ * 5.2], [x + dirX * 5.2, z + dirZ * 5.2], 2.6)
       undoSolid = () => wall && removeFootprint(collisions, wall)
     } else {
-      addPost(collisions, x, z, 0.95)
-      undoSolid = () => removePost(collisions, x, z)
+      // The bull solid along its body (`ANIMAL_BODY`'s cow: the same model), not a post at its middle.
+      const body = addBody(collisions, x, z, Math.atan2(dirX, dirZ), ...ANIMAL_BODY.cow)
+      undoSolid = () => body && removeFootprint(collisions, body)
     }
     // It stands in the lane, and the traffic deals with it as traffic does (trafficLogic.ts'
     // `setObstacle`): a queue behind it, two-wheelers squeezing by, cars pulling out round it when

@@ -117,6 +117,7 @@ function values(character: Character): Record<string, number> {
     order: game.mission ? 1 : 0,
     riding: talkLive.lift ? 1 : 0,
     trial: talkLive.trial ? 1 : 0,
+    explore: game.explore ? 1 : 0,
   }
 }
 
@@ -183,6 +184,8 @@ const heard = new Set<string>()
 let begunAt: { x: number; z: number } | null = null
 /** A talk ends when the rider is this far from where it began, in metres: ridden off, or walked away. */
 const LEAVE = 3.5
+/** A card with nothing to answer (the last word is theirs) goes this long after it shows, in milliseconds. */
+const LAST_LINE = 2500
 
 /** Whether a node has nothing new left to say in this talk: it only ever says lines of one family, and all of them have been heard. */
 function spent(character: Character, id: string | undefined): boolean {
@@ -214,9 +217,9 @@ function show(character: Character, id: string) {
   const choices = node.choices.filter((choice) => holds(choice.if, character) && !spent(character, choice.go))
   useTalk.setState({ card: { character, text: fill(`${said.before ?? ''}${line.line}${said.after ?? ''}`), english: line.english ?? '', choices } })
   if (line.id) void speak(line.id, 'street')
-  // Nothing to answer: the last word is theirs, and the card goes when it's been read.
+  // Nothing to answer: the last word is theirs, and the card goes on its own (`LAST_LINE`).
   window.clearTimeout(closing)
-  if (choices.length === 0) closing = window.setTimeout(closeTalk, Math.min(5200, readingTime(line.line) + 900))
+  if (choices.length === 0) closing = window.setTimeout(closeTalk, LAST_LINE)
 }
 
 /** Starts talking to someone: the rider stands still while the card is up. */

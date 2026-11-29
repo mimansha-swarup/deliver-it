@@ -7,7 +7,7 @@ import { blendRotation, uprightness, yawRotation } from '../physics/crashPhysics
 import { liveRoom } from '../game/rooms'
 import { applyImpact, getTravelSpeed, type ScooterState } from '../vehicle/ScooterController'
 import { SCOOTER } from '../vehicle/vehicleConfig'
-import { hasClearLine, pushOutOfBuildings, type CollisionWorld } from '../world/collision'
+import { blocksView, hasClearLine, pushOutOfBuildings, type CollisionWorld } from '../world/collision'
 import { BREAKER, breakerHeight } from '../world/roadFeatures'
 import type { Prop } from '../world/props'
 import type { RoadGraph } from '../world/roadGraph'
@@ -21,12 +21,7 @@ export const TRAFFIC_RULES = {
   maxVehicles: 84,
   maxPedestrians: 48,
 
-  /**
-   * New vehicles appear in this ring around the rider, in metres. It's kept close,
-   * so the traffic is packed around you rather than spread over the whole map.
-   */
-  vehicleSpawnMin: 110,
-  vehicleSpawnMax: 200,
+  /** Further than this from the rider, in metres, a vehicle is taken away even in sight. Where traffic is put out, and taken away nearer, is `NEAR`. */
   vehicleRemoveAt: 240,
   /** New pedestrians appear in this ring around the rider, in metres. */
   pedestrianSpawnMin: 50,
@@ -35,8 +30,6 @@ export const TRAFFIC_RULES = {
 
   walkSpeed: 1.3,
   acceleration: 3,
-  /** A new vehicle won't appear this close to another one, in metres. */
-  spawnGap: 8,
   braking: 9,
 
   /**
@@ -506,9 +499,9 @@ export type Vehicle = Mover & {
   braking?: boolean
   /**
    * On rails (`stepRail`): too far from the player to need driving properly, it follows its lane,
-   * the lights and whatever is in front of it, ten times a second, with no physics. `railSpeed` is
-   * how fast it's being drawn along, for the picture to carry it on between steps, and `railStamp`
-   * when it was last stepped, on the world's `railClock`.
+   * the lights and whatever is in front of it, ten times a second, with no physics. `railStamp` is
+   * when it was last stepped, on the world's `railClock`: the picture slides it between its last two
+   * steps (Traffic.tsx' `writeRails`). `railSpeed`: how fast it went over the last step.
    */
   rail?: boolean
   railSpeed?: number
@@ -522,6 +515,14 @@ export type Vehicle = Mover & {
   fileShift: number
   /** Not put back on the road before this, on the world's `railClock`: it found no place last time. */
   retryAt?: number
+  /** What its last step on rails left to draw it by (Traffic.tsx' `writeRails`). */
+  railDraw?: RailDraw
+  /** When it last went onto its rails or off them, on the `railClock` (`RAIL.settle`). */
+  modeAt?: number
+  /** Put back on the road where the camera could see it, at this time on the `railClock`: it fades in over `NEAR.fade` seconds. */
+  fadeFrom?: number
+  /** Seen by the camera when last looked at, far off: not looked at again before this (`NEAR.lookAgain`). */
+  lookAgainAt?: number
   /** Drawn with its detailed model (vehicleLod.ts keeps this). */
   detailed?: boolean
 }
@@ -589,12 +590,22 @@ export type TrafficWorld = {
    * it aren't sent out again when they'd respawn, so traffic thins out of sight, never on screen.
    */
   density: number
+  /**
+   * Where the camera is and which way it looks, on the ground (Traffic.tsx sets it each frame), and
+   * the cosine of half its view across, with a margin: traffic is only put out, or taken away, where
+   * the camera can't see (`hiddenFromView`). `known` false until it's set: then nothing counts as seen.
+   */
+  view: { x: number; z: number; dirX: number; dirZ: number; cosHalf: number; known: boolean }
+  /** Where the player was at the last step, to tell a jump (the start, a teleport) that needs the traffic put out round them again (`seedTraffic`). */
+  lastAt: { x: number; z: number } | null
   physics: CrashPhysics
   /** Buildings and walls, which driving traffic is kept out of. */
   collisions: CollisionWorld
   /** For each road lane, where along it its speed breakers are, in metres. */
   breakers: number[][]
   riderPusher: NonNullable<Tumbler['body']>
+  /** The half sizes the rider's pusher was last made (`riderBox`), to make it again only when the vehicle changes. */
+  riderBox?: [number, number, number]
   loose: LooseBody[]
   roadLanes: Lane[]
   /** Where the roads cross, and who goes first there (junctions.ts). */
@@ -643,7 +654,7 @@ export type TrafficWorld = {
   order: Int16Array
   away: Float32Array
   /** How many vehicles drive properly, and how many are on rails, just now; and the same for people (near: stepped every frame). */
-  counts: { full: number; rail: number; walkersNear: number; walkersFar: number }
+  counts: { full: number; rail: number; walkersNear: number; walkersFar: number; seeded?: number; recycled?: number }
   /** The last vehicle put on the road, and how many more are to come close behind it (`BUNCH`). */
   bunch: { lane: number; along: number; halfLength: number; left: number }
   /** The player sounded the horn `honked` seconds ago (Infinity: not lately): people crossing stop for it. */
@@ -933,6 +944,8 @@ export function createTrafficWorld(
     signals,
     signalClock: 0,
     density: 1,
+    view: { x: 0, z: 0, dirX: 0, dirZ: 1, cosHalf: 0.5, known: false },
+    lastAt: null,
     random,
     honks: [],
     anyEmpty: false,
@@ -1849,12 +1862,20 @@ function stepVehicle(world: TrafficWorld, vehicle: Vehicle, active: Vehicle[], r
   const forBend = Math.sqrt(bendSpeed * bendSpeed + 2 * rules.cornerBraking * turn.distance)
   // A bus pulls up at each stop on its lane, and waits (setBusStops).
   const forStop = vehicle.kind === 'bus' ? busStopSpeed(world, vehicle, dt) : Infinity
-  // Hailed by the player on foot, it pulls up where it is, a little more firmly than for a light.
+  // Hailed by the player on foot, it pulls up beside them: with them still ahead it eases to a stop
+  // with its middle level with them (`HAIL_PULL_UP`), behind the traffic in front as ever; with them
+  // already beside it or behind, it stops where it is, a little more firmly than for a light.
   const hailed = vehicle.taken === 'hailed'
+  let forHail = Infinity
+  if (hailed) {
+    const me = rider.rider.phase === 'on' ? rider : rider.rider
+    const ahead = (me.x - vehicle.x) * Math.sin(vehicle.heading) + (me.z - vehicle.z) * Math.cos(vehicle.heading)
+    forHail = ahead > HAIL_PULL_UP.short ? Math.sqrt(2 * HAIL_PULL_UP.easing * (ahead - HAIL_PULL_UP.short)) : 0
+  }
   // At a junction: slow to look, and stop at the line until the way through is clear (junctions.ts).
   const forJunction = vehicle.junctionSpeed ?? Infinity
   const halt = vehicle.halt
-  let target = hailed || halt || vehicle.reversing ? 0 : Math.min(free, held, forBend, forBump, forStop, forJunction) * vehicle.recovery
+  let target = halt || vehicle.reversing ? 0 : Math.min(free, held, forBend, forBump, forStop, forJunction, forHail) * vehicle.recovery
   // Its own hold-up runs out once it has pulled up: then it's ordinary traffic again.
   if (halt && vehicle.speed < 0.1) {
     halt.left -= dt
@@ -2148,12 +2169,23 @@ function blockThrownRider(world: TrafficWorld, rider: ScooterState, vehicles: Ve
   }
 }
 
-/** The rider feels a loose thing as a real weight, and sends it on its way. */
+/** A car's, van's or bus's weight against a parked scooter, in kilograms: the scooter's own is `SCOOTER.mass`. */
+const CAB_MASS = 1500
+
+/**
+ * The rider feels a loose thing as a real weight, and sends it on its way. Measured from the nearest
+ * point of the vehicle's middle line and its width (tuning.ts), so a car or a bus meets a parked
+ * scooter at its own bumper and side, not a scooter's.
+ */
 function hitLoose(world: TrafficWorld, body: LooseBody, rider: ScooterState, dt: number) {
-  const awayX = rider.x - body.x
-  const awayZ = rider.z - body.z
+  const forwardX = Math.sin(rider.heading)
+  const forwardZ = Math.cos(rider.heading)
+  const spine = Math.max(0, tuning.halfLength - tuning.radius)
+  const along = Math.max(-spine, Math.min(spine, (body.x - rider.x) * forwardX + (body.z - rider.z) * forwardZ))
+  const awayX = rider.x + forwardX * along - body.x
+  const awayZ = rider.z + forwardZ * along - body.z
   const distance = Math.hypot(awayX, awayZ)
-  const touching = LOOSE_HIT_DISTANCE
+  const touching = LOOSE_HIT_DISTANCE - SCOOTER.collisionRadius + tuning.radius
   if (distance >= touching || distance === 0 || !body.body) return
 
   const velocity = body.body.linvel()
@@ -2161,7 +2193,7 @@ function hitLoose(world: TrafficWorld, body: LooseBody, rider: ScooterState, dt:
     awayX / distance,
     awayZ / distance,
     touching - distance,
-    [rider.velocityX, rider.velocityZ, SCOOTER.mass],
+    [rider.velocityX, rider.velocityZ, tuning.cab ? CAB_MASS : SCOOTER.mass],
     [velocity.x, velocity.z, PARKED_SCOOTER_SHAPE.mass],
   )
   const change = Math.hypot(hit.otherX, hit.otherZ)
@@ -2190,10 +2222,26 @@ function updateLoose(world: TrafficWorld, rider: ScooterState, dt: number) {
   }
 }
 
+/**
+ * The rider's box in the physics world, for what it shoves (bodies thrown in a crash, parked
+ * scooters): the scooter's own (`RIDER_SHAPE`), or in a car, a van or a bus the vehicle's real width
+ * and length (tuning.ts, from vehicleCatalog.ts) and `CAB_HALF_HEIGHT` high. It was the scooter's in
+ * every vehicle, so a borrowed bus drove through whatever lay in the road.
+ */
+const CAB_HALF_HEIGHT = 0.85
+const riderBox = (): { half: [number, number, number]; centre: number } =>
+  tuning.cab ? { half: [tuning.radius, CAB_HALF_HEIGHT, tuning.halfLength], centre: CAB_HALF_HEIGHT } : { half: RIDER_SHAPE.halfSize, centre: RIDER_SHAPE.centre }
+
 /** Keeps the physics world's copy of the rider and of traffic up to date. */
 function updatePushers(world: TrafficWorld, vehicles: Vehicle[], rider: ScooterState) {
   const { physics, riderPusher } = world
-  physics.movePusher(riderPusher, rider.x, RIDER_SHAPE.centre, rider.z, rider.heading)
+  const box = riderBox()
+  const sized = world.riderBox
+  if (!sized || sized[0] !== box.half[0] || sized[1] !== box.half[1] || sized[2] !== box.half[2]) {
+    physics.resizePusher(riderPusher, box.half)
+    world.riderBox = [...box.half]
+  }
+  physics.movePusher(riderPusher, rider.x, box.centre, rider.z, rider.heading)
 
   for (const vehicle of vehicles) {
     const pusher = vehicle.pusher as NonNullable<Tumbler['body']>
@@ -2881,6 +2929,11 @@ export function easeDensity(world: TrafficWorld, target: number, dt: number) {
   world.density += (target - world.density) * Math.min(1, dt * 0.2)
 }
 
+/** The share out at once, not eased towards: for the first traffic of a ride, put out round the player at the hour's density. */
+export function setDensity(world: TrafficWorld, share: number) {
+  world.density = share
+}
+
 /** Makes a vehicle pull in to the kerb and wait `seconds` (its driver has got out to argue), and lets it go again. */
 export function holdVehicle(vehicle: Vehicle, seconds: number) {
   vehicle.halt = { kind: 'dropOff', left: seconds }
@@ -2918,6 +2971,11 @@ function farRider(rider: ScooterState): ScooterState {
 /** How many drivers can be out of taken vehicles at once, how much harder a hailed vehicle brakes, and how far off an abandoned one goes. */
 const DRIVER_POOL = 4
 const HAIL_BRAKING = 1.8
+/**
+ * A hailed vehicle with the player still ahead of it slows at `easing` m/s² to stop with its middle
+ * `short` metres short of level with them: beside them, not twenty metres on with its driver walking back.
+ */
+const HAIL_PULL_UP = { easing: 2.5, short: 0.5 }
 const ABANDON_DISTANCE = 75
 /** A driver looks for a footpath within this of the vehicle, in metres; with none, walks this far to the left of it. */
 const FOOTPATH_SEARCH = 16
@@ -3035,6 +3093,8 @@ export function abandonVehicle(vehicle: Vehicle) {
 
 /** One the player drives, or has left standing. */
 function stepTaken(vehicle: Vehicle, rider: ScooterState, at: { x: number; z: number }) {
+  // Never carried on in the picture as far traffic is (Traffic.tsx' `owed`): it's where the player put it.
+  vehicle.owed = 0
   if (vehicle.taken === 'driven') {
     vehicle.x = rider.x
     vehicle.z = rider.z
@@ -3149,7 +3209,7 @@ function stepDrivers(world: TrafficWorld, rider: ScooterState, dt: number) {
  */
 const BUNCH = { chance: 0.6, most: 4, gap: 5, gapNimble: 2.2, sideLanes: 1.3, awayShare: 0.3 }
 
-export const RAIL = { fullWithin: 120, fullUntil: 135, always: 40, every: 0.1, most: 0.25, look: 28, spawns: 3, patience: 3, stuck: 40 }
+export const RAIL = { fullWithin: 120, fullUntil: 135, alwaysMargin: 8, settle: 1.5, carryMost: 0.25, fixFade: 0.2, every: 0.1, most: 0.25, look: 28, spawns: 6, patience: 3, stuck: 40 }
 /** Where a two-wheeler on rails goes to filter past standing traffic: between the lanes, or along the kerb. Sideways from its lane, in metres (left is positive). */
 const RAIL_LINES = [-1.5, 0.9]
 /** People further than `from` metres from the player are stepped `1 / every` times a second, and only walk along: no crossing, no stepping aside. */
@@ -3198,8 +3258,45 @@ function putOnRails(world: TrafficWorld, vehicle: Vehicle) {
   if (vehicle.pusher) world.physics.hidePusher(vehicle.pusher)
 }
 
+/** What a vehicle's last step on rails left to draw it by (Traffic.tsx' `writeRails`): see `railDrawnAt`. */
+export type RailDraw = { stamp: number; x: number; z: number; heading: number; speed: number; fixX: number; fixZ: number }
+
+/**
+ * Where a vehicle on rails is drawn at `clock`: from its newest step carried on along its length at
+ * its speed (at most `RAIL.carryMost` seconds' worth), plus a correction fading over `RAIL.fixFade`
+ * seconds, the difference when the step came between where it was drawn and where the step put it.
+ * The shader does the same (Traffic.tsx' `RAILS_SEEN_THROUGH`).
+ */
+export function railDrawnAt(draw: RailDraw, clock: number): [number, number] {
+  const age = Math.max(0, clock - draw.stamp)
+  const carried = draw.speed * Math.min(age, RAIL.carryMost)
+  const fix = Math.exp(-age / RAIL.fixFade)
+  return [draw.x + Math.sin(draw.heading) * carried + draw.fixX * fix, draw.z + Math.cos(draw.heading) * carried + draw.fixZ * fix]
+}
+
+/**
+ * Off its rails, a vehicle is set down exactly where its stand-in was drawn this moment, its place
+ * along its lane with it: the model takes over there, with no jump. It finds its line again by steering.
+ */
+function setDownWhereDrawn(world: TrafficWorld, vehicle: Vehicle) {
+  const draw = vehicle.railDraw
+  if (!draw) return
+  const [x, z] = railDrawnAt(draw, world.railClock)
+  if (Math.hypot(x - vehicle.x, z - vehicle.z) > 6) return
+  const lane = world.roadLanes[vehicle.lane]
+  const along = vehicle.along + (x - vehicle.x) * lane.forwardX + (z - vehicle.z) * lane.forwardZ
+  if (along < 0 || along > lane.length) return
+  vehicle.along = along
+  vehicle.x = x
+  vehicle.z = z
+}
+
 /** Chooses who drives properly: the nearest `cap`, and whoever must (see `RAIL`). */
-function chooseModes(world: TrafficWorld, active: Vehicle[], at: { x: number; z: number }, cap: number) {
+function chooseModes(world: TrafficWorld, active: Vehicle[], at: { x: number; z: number }, cap: number, alwaysWithin: number) {
+  // Everything the camera sees in its detailed model drives properly (`alwaysWithin`, from the camera,
+  // with `RAIL.alwaysMargin` more before it goes back): a stand-in and the detailed model never swap
+  // at the moment a vehicle changes over, only where the level of detail does (vehicleLod.ts).
+  const eye = world.view.known ? world.view : at
   const { order, away } = world
   const count = active.length
   for (let i = 0; i < count; i++) {
@@ -3226,13 +3323,28 @@ function chooseModes(world: TrafficWorld, active: Vehicle[], at: { x: number; z:
       continue
     }
     const distance = away[order[k]]
-    const proper = needsDriving(vehicle) || distance < RAIL.always || (full < cap && distance < (vehicle.rail ? RAIL.fullWithin : RAIL.fullUntil))
+    // Still fading in where it was put out in view (`NEAR.fade`), it stays a stand-in: the near model has no fade.
+    const fading = vehicle.fadeFrom !== undefined && world.railClock - vehicle.fadeFrom < NEAR.fade
+    const must = needsDriving(vehicle)
+    // Each way, a vehicle goes over a little further out than it comes back (`alwaysWithin`, `alwaysMargin`;
+    // `fullWithin`, `fullUntil`), and not again for `settle` seconds unless it must: at 40 m with no
+    // margin, 45 vehicles in 10 s went back and forth on Hosur Road, each time changing model and place.
+    const seen = Math.hypot(vehicle.x - eye.x, vehicle.z - eye.z)
+    let proper = must || (!fading && (seen < (vehicle.rail ? alwaysWithin : alwaysWithin + RAIL.alwaysMargin) || (full < cap && distance < (vehicle.rail ? RAIL.fullWithin : RAIL.fullUntil))))
+    if (!must && proper === vehicle.rail && world.railClock - (vehicle.modeAt ?? -Infinity) < RAIL.settle) proper = !vehicle.rail
     if (proper) {
       full++
-      if (vehicle.rail) driveProperly(vehicle)
+      if (vehicle.rail) {
+        driveProperly(vehicle)
+        setDownWhereDrawn(world, vehicle)
+        vehicle.modeAt = world.railClock
+      }
     } else {
       rail++
-      if (!vehicle.rail) putOnRails(world, vehicle)
+      if (!vehicle.rail) {
+        putOnRails(world, vehicle)
+        vehicle.modeAt = world.railClock
+      }
     }
   }
   world.counts.full = full
@@ -3334,6 +3446,339 @@ function stepRail(world: TrafficWorld, vehicle: Vehicle, others: Vehicle[], at: 
   vehicle.lift = vehicle.deck
 }
 
+/**
+ * Where traffic is kept: round the player, not spread over the ring where it used to appear (110 to
+ * 200 m, which left the first 75 m nearly empty).
+ * - At the start, and after any jump of `jump` metres or more in one step (no vehicle goes that fast:
+ *   the rider placed at the start, a teleport), the traffic is put out at once round
+ *   the player (`seedTraffic`), behind the loading cover: queues at the nearest `signals` junctions
+ *   with lights within `signalReach`, and every lane within `reach` at the hour's density, thickest
+ *   near and on the busy streets (`seedNear`: the distance at which a lane's share has halved; `near`,
+ *   the same for traffic put back out later).
+ * - From then on, a vehicle the camera can't see that is past `reach`, or `behind` metres back from
+ *   where the camera looks, is taken away and put back out ahead of the player, `from` to `reach`
+ *   metres off and where the camera can't see either: round a corner, behind buildings, to the side
+ *   (`hiddenFromView`), or far up the road it looks along, fading in (`inView`, `findPlaceNear`).
+ *   At most `most` a tenth of a second. Nothing appears in view at once, or vanishes in view. One
+ *   found in sight isn't looked at again for `lookAgain` seconds.
+ * - `own`: within this many metres of the player, a lane's share at the start is two and a half times
+ *   as much: they start among traffic on their own street, whatever busier roads are near. Put back out
+ *   later, a lane running past within `ownBeside` metres of them gets the same.
+ * - `spacing`: metres between the places looked at along a lane. `queueGap`, `queueMost`: the space
+ *   between vehicles in a queue at the lights, and how many in each file.
+ */
+export const NEAR = { from: 40, reach: 150, behind: 90, near: 45, spacing: 6, jump: 40, signals: 3, signalReach: 220, queueGap: 1.6, queueMost: 6, most: 6, attempts: 70, own: 35, ownBeside: 12, seedNear: 65, lookAgain: 0.5, inView: 125, inViewBeside: 12, inViewBoost: 5, inViewShare: 0.35, fade: 0.9 }
+
+/** How far a lane's share of traffic falls with distance from the player: 1 close by, a half at `NEAR.near`. */
+const nearShare = (distance: number, half: number = NEAR.near) => 1 / (1 + (distance / half) ** 2)
+/** A street's share by its weight (streetPresets.ts): a side lane gets far less than a main road. */
+const streetShare = (lane: Lane) => ((lane.weight ?? 1) / MAX_LANE_WEIGHT) ** BUNCH.sideLanes
+
+/**
+ * Whether the camera can't see a point on the road: outside its view across (with a margin), or
+ * behind a building between them. Small things (poles, trees, low walls, parked cars) don't hide anything.
+ */
+export function hiddenFromView(world: TrafficWorld, x: number, z: number, seen?: () => void): boolean {
+  const view = world.view
+  if (!view.known) return true
+  const dx = x - view.x
+  const dz = z - view.z
+  const distance = Math.hypot(dx, dz)
+  if (distance < 2) return false
+  if ((dx * view.dirX + dz * view.dirZ) / distance < view.cosHalf) return true
+  // Along the line of sight, stopping a few metres short, so a car's nose round the corner isn't counted hidden.
+  const steps = Math.floor((distance - 4) / 2.5)
+  for (let step = 1; step <= steps; step++) {
+    const t = (step * 2.5) / distance
+    if (blocksView(world.collisions, view.x + dx * t, view.z + dz * t, 0, 2, 1, false, false)) return true
+  }
+  // In sight: the caller may not ask again for a while (the line's test is the costly part).
+  seen?.()
+  return false
+}
+
+/** Whether a point on the ground is ahead of where the camera looks, or off to its side: not behind. */
+function notBehind(world: TrafficWorld, at: { x: number; z: number }, x: number, z: number): boolean {
+  const dx = x - at.x
+  const dz = z - at.z
+  return dx * world.view.dirX + dz * world.view.dirZ > -0.35 * Math.hypot(dx, dz)
+}
+
+/** Whether a vehicle may run on this lane: open, not inside a junction, and a bus only where buses run. */
+const laneTakes = (vehicle: Vehicle, lane: Lane) => !lane.closed && !lane.inJunction && (vehicle.kind !== 'bus' || lane.buses === true)
+
+/** Room for a vehicle at a point, whichever way it faces: nothing else in play within both their lengths, with `spare` metres to spare. */
+function roomAt(vehicle: Vehicle, active: Vehicle[], x: number, z: number, spare: number): boolean {
+  for (let i = 0; i < active.length; i++) {
+    const other = active[i]
+    if (other === vehicle || other.lane === -1) continue
+    if (Math.hypot(other.x - x, other.z - z) < other.halfLength + vehicle.halfLength + spare) return false
+  }
+  return true
+}
+
+/** Room for a vehicle just placed, as it lies: its outline clear of every other's by `spare` metres (two files side by side fit). */
+function roomAsPlaced(vehicle: Vehicle, active: Vehicle[], spare: number): boolean {
+  for (let i = 0; i < active.length; i++) {
+    const other = active[i]
+    if (other === vehicle || other.lane === -1) continue
+    if (Math.abs(other.x - vehicle.x) > 20 || Math.abs(other.z - vehicle.z) > 20) continue
+    if (capsuleDistance(vehicle, other) < vehicle.radius + other.radius + spare) return false
+  }
+  return true
+}
+
+/** Puts a vehicle on a lane, `along` metres up it in its own file, moving at `speed`, with everything it remembered of the last place forgotten. */
+function putOnLane(world: TrafficWorld, vehicle: Vehicle, laneIndex: number, along: number, speed: number) {
+  const { roadLanes, random } = world
+  const lane = roadLanes[laneIndex]
+  placeOnLane(vehicle, roadLanes, laneIndex, random)
+  vehicle.along = along
+  vehicle.file = Math.floor(random() * 6)
+  vehicle.fileShift = fileOffset(vehicle, lane)
+  vehicle.x = lane.startX + lane.forwardX * along + lane.forwardZ * vehicle.fileShift
+  vehicle.z = lane.startZ + lane.forwardZ * along - lane.forwardX * vehicle.fileShift
+  vehicle.railSpeed = speed
+  vehicle.railStamp = world.railClock
+  vehicle.detailed = undefined
+  vehicle.deck = deckHeightOn(lane, along, world.decks)
+  vehicle.lift = vehicle.deck
+  vehicle.speed = speed
+  vehicle.waiting = 0
+  vehicle.pinned = 0
+  vehicle.recovery = 1
+  vehicle.shift = 0
+  vehicle.shiftTarget = 0
+  vehicle.crossing = null
+  vehicle.claim = false
+  vehicle.heldFor = 0
+  vehicle.knot = 0
+  vehicle.backedOff = 0
+  vehicle.holdOff = 0
+  vehicle.halt = null
+  vehicle.hazard = false
+  vehicle.reversing = false
+  vehicle.setOffIn = undefined
+  vehicle.barging = null
+  vehicle.indicator = 0
+  vehicle.braking = false
+  vehicle.owed = undefined
+}
+
+/** Takes a vehicle off the road, out of sight, with whatever it had going (a crash body, a thrown rider) put away. */
+function takeOffRoad(world: TrafficWorld, vehicle: Vehicle) {
+  vehicle.rail = true
+  vehicle.taken = undefined
+  vehicle.abandoned = false
+  if (vehicle.body) world.physics.removeBody(vehicle)
+  if (vehicle.pusher) world.physics.hidePusher(vehicle.pusher)
+  vehicle.rotation = null
+  vehicle.fallen = null
+  vehicle.lift = 0
+  vehicle.deck = 0
+  vehicle.lane = -1
+  vehicle.x = 1e6
+  vehicle.z = 1e6
+  if (vehicle.thrownRider) {
+    if (vehicle.thrownRider.body) world.physics.removeBody(vehicle.thrownRider)
+    mountRider(vehicle, vehicle.thrownRider)
+  }
+}
+
+/**
+ * Each lane filed in every grid square it runs through, not only the one it starts in: a straight
+ * main road's lane can be a few hundred metres long, and filed by its start it was never found by a
+ * player standing halfway along it (27th Main started with nobody within 30 m).
+ */
+const laneCoverGrids = new WeakMap<Lane[], Map<number, number[]>>()
+function getLaneCoverGrid(lanes: Lane[]): Map<number, number[]> {
+  const grid = laneCoverGrids.get(lanes)
+  if (grid) return grid
+  const made = new Map<number, number[]>()
+  lanes.forEach((lane, index) => {
+    const steps = Math.max(1, Math.ceil(lane.length / (LANE_CELL / 2)))
+    let last = NaN
+    for (let step = 0; step <= steps; step++) {
+      const along = (lane.length * step) / steps
+      const key = laneCellKey(Math.floor((lane.startX + lane.forwardX * along) / LANE_CELL), Math.floor((lane.startZ + lane.forwardZ * along) / LANE_CELL))
+      if (key === last) continue
+      last = key
+      const cell = made.get(key)
+      if (!cell) made.set(key, [index])
+      else if (cell[cell.length - 1] !== index) cell.push(index)
+    }
+  })
+  laneCoverGrids.set(lanes, made)
+  return made
+}
+
+/** The lanes running through grid squares within `reach` of a point, each once, into `nearbyLanes`. */
+function lanesWithin(lanes: Lane[], x: number, z: number, reach: number): number[] {
+  const grid = getLaneCoverGrid(lanes)
+  sizeLaneSeen(lanes.length)
+  nearbyLanes.length = 0
+  laneQuery++
+  for (let cellX = Math.floor((x - reach) / LANE_CELL); cellX <= Math.floor((x + reach) / LANE_CELL); cellX++) {
+    for (let cellZ = Math.floor((z - reach) / LANE_CELL); cellZ <= Math.floor((z + reach) / LANE_CELL); cellZ++) {
+      const cell = grid.get(laneCellKey(cellX, cellZ))
+      if (!cell) continue
+      for (const index of cell) {
+        if (laneSeen[index] === laneQuery) continue
+        laneSeen[index] = laneQuery
+        nearbyLanes.push(index)
+      }
+    }
+  }
+  return nearbyLanes
+}
+let laneQuery = 0
+let laneSeen = new Uint32Array(0)
+/** Makes room to mark every lane as seen by a search (`lanesWithin`). */
+function sizeLaneSeen(count: number) {
+  if (laneSeen.length < count) laneSeen = new Uint32Array(count)
+}
+
+/**
+ * A place for a vehicle coming back on the road: ahead of the player or to the side, `NEAR.from` to
+ * `NEAR.reach` metres off, out of the camera's sight, with room. Of `NEAR.attempts` tries the best by
+ * the street's share and nearness (and a little luck), heading towards the player for preference.
+ *
+ * Or in sight, far up the road the camera looks along (`NEAR.inView` metres off or more, within
+ * `NEAR.inViewBeside` of its line of sight): on a long straight road nothing out of sight is ahead,
+ * and it emptied in front of the player. Such a place is `seen`, and the vehicle fades in there
+ * (`NEAR.fade`; Traffic.tsx dithers it in) rather than appearing. They're looked for for a share
+ * `inViewShare` of the vehicles put back out, and preferred `inViewBoost` times over then, as far off
+ * their nearness alone would never pick them.
+ */
+function findPlaceNear(world: TrafficWorld, vehicle: Vehicle, active: Vehicle[], at: { x: number; z: number }): { lane: number; along: number; seen: boolean } | null {
+  const { roadLanes, random } = world
+  const lanes = lanesWithin(roadLanes, at.x, at.z, NEAR.reach)
+  if (lanes.length === 0) return null
+  const jam = world.jam
+  let best: { lane: number; along: number; seen: boolean } | null = null
+  let bestScore = 0
+  const view = world.view
+  // Only so many come back far up the road in view (`inViewShare`): the rest keep the near band full.
+  const mayShow = random() < NEAR.inViewShare
+  for (let attempt = 0; attempt < NEAR.attempts; attempt++) {
+    const index = lanes[Math.floor(random() * lanes.length)]
+    const lane = roadLanes[index]
+    if (!laneTakes(vehicle, lane)) continue
+    const along = 1 + random() * Math.max(0, lane.length - 2)
+    const x = lane.startX + lane.forwardX * along
+    const z = lane.startZ + lane.forwardZ * along
+    const distance = Math.hypot(x - at.x, z - at.z)
+    if (distance < NEAR.from || distance > NEAR.reach) continue
+    const inJam = jam !== null && Math.hypot(x - jam.x, z - jam.z) < jam.reach * 0.6
+    const towards = lane.forwardX * (at.x - x) + lane.forwardZ * (at.z - z) > 0
+    // Behind the camera only on a lane going the way it looks, within `NEAR.behind`: traffic that comes up past the player.
+    const ahead = notBehind(world, at, x, z)
+    if (!ahead && (distance > NEAR.behind || lane.forwardX * world.view.dirX + lane.forwardZ * world.view.dirZ < 0.5)) continue
+    // The player's own street (its lane runs past within `NEAR.ownBeside` metres of them) takes more, as at the start.
+    const toX = at.x - lane.startX
+    const toZ = at.z - lane.startZ
+    const past = toX * lane.forwardX + toZ * lane.forwardZ
+    const own = past > 0 && past < lane.length && Math.abs(toX * lane.forwardZ - toZ * lane.forwardX) < NEAR.ownBeside
+    // Far up the road ahead, along the camera's line of sight: allowed in view, to fade in.
+    const sightX = x - view.x
+    const sightZ = z - view.z
+    const upRoad = mayShow && distance >= NEAR.inView && sightX * view.dirX + sightZ * view.dirZ > 0 && Math.abs(sightX * view.dirZ - sightZ * view.dirX) < NEAR.inViewBeside
+    const score = (inJam ? 1 : streetShare(lane)) * nearShare(distance) * (towards ? 1 : 0.5) * (ahead ? 1 : 0.5) * (own ? 2.5 : 1) * (upRoad ? NEAR.inViewBoost : 1) * (0.4 + random())
+    if (score <= bestScore || !roomAt(vehicle, active, x, z, 1.5)) continue
+    const hidden = hiddenFromView(world, x, z)
+    if (!hidden && !upRoad) continue
+    best = { lane: index, along, seen: !hidden }
+    bestScore = score
+  }
+  return best
+}
+
+type Slot = { lane: number; along: number; score: number; queue: boolean }
+
+/**
+ * Puts the traffic out round the player all at once (see `NEAR`): the start of a ride, behind the
+ * loading cover, or a jump across the map. Queues at the lights nearest, then the lanes round about,
+ * the best places first, as many vehicles as the hour has out.
+ */
+function seedTraffic(world: TrafficWorld, active: Vehicle[], at: { x: number; z: number }, outNow: number) {
+  const { roadLanes, random } = world
+  for (const vehicle of active) if (!vehicle.taken && vehicle.lane !== -1) takeOffRoad(world, vehicle)
+  const lanes = [...lanesWithin(roadLanes, at.x, at.z, NEAR.reach)]
+  // The nearest junctions with lights.
+  const junctionAway = new Map<number, number>()
+  for (const index of lanes) {
+    const lane = roadLanes[index]
+    if (!lane.signal || lane.closed) continue
+    const away = Math.hypot(lane.endX - at.x, lane.endZ - at.z)
+    if (away > NEAR.signalReach) continue
+    junctionAway.set(lane.signal.junction, Math.min(junctionAway.get(lane.signal.junction) ?? Infinity, away))
+  }
+  const queued = new Set([...junctionAway].sort((a, b) => a[1] - b[1]).slice(0, NEAR.signals).map(([junction]) => junction))
+  const slots: Slot[] = []
+  for (const index of lanes) {
+    const lane = roadLanes[index]
+    if (lane.closed || lane.inJunction) continue
+    const share = streetShare(lane)
+    if (lane.signal && queued.has(lane.signal.junction)) {
+      // A queue back from the stop line: the first few nearly sure to be filled, in every file.
+      const files = lane.files?.length ?? 1
+      for (let k = 0; k < NEAR.queueMost * files; k++) {
+        const along = lane.length - lane.signal.stopBack - 1.2 - Math.floor(k / files) * 4.2
+        if (along < 1) break
+        const x = lane.startX + lane.forwardX * along
+        const z = lane.startZ + lane.forwardZ * along
+        if (Math.hypot(x - at.x, z - at.z) < 6) continue
+        slots.push({ lane: index, along, score: (3 - Math.floor(k / files) * 0.3) * Math.max(share, 0.2) * (0.8 + random() * 0.4), queue: true })
+      }
+    }
+    for (let along = NEAR.spacing * random(); along < lane.length; along += NEAR.spacing) {
+      const x = lane.startX + lane.forwardX * along
+      const z = lane.startZ + lane.forwardZ * along
+      const distance = Math.hypot(x - at.x, z - at.z)
+      // Never on the player, nor where they stand on the road.
+      if (distance > NEAR.reach || distance < 7) continue
+      // The player's own street, round them, takes more: whatever else is near, they start among traffic.
+      slots.push({ lane: index, along, score: share * nearShare(distance, NEAR.seedNear) * (distance < NEAR.own ? 2.5 : 1), queue: false })
+    }
+  }
+  // Drawn by chance in proportion to each place's score (a random key to the power of one over the score,
+  // highest first), not the best places alone, which packed everything into the first few metres.
+  for (const slot of slots) slot.score = random() ** (1 / Math.max(slot.score, 1e-6))
+  slots.sort((a, b) => b.score - a.score)
+  const used = new Uint8Array(slots.length)
+  let placed = 0
+  for (let i = 0; i < active.length && i < outNow; i++) {
+    const vehicle = active[i]
+    if (vehicle.taken || vehicle.lane !== -1) continue
+    for (let s = 0; s < slots.length; s++) {
+      if (used[s]) continue
+      const slot = slots[s]
+      const lane = roadLanes[slot.lane]
+      if (!laneTakes(vehicle, lane)) continue
+      putOnLane(world, vehicle, slot.lane, slot.along, slot.queue ? 0 : vehicle.cruiseSpeed * (0.6 + random() * 0.4))
+      // Its own file's place, and room there (another may already be in that file at that spot).
+      if (!roomAsPlaced(vehicle, active, slot.queue ? 0.5 : 1.5)) {
+        vehicle.lane = -1
+        vehicle.x = 1e6
+        vehicle.z = 1e6
+        continue
+      }
+      used[s] = 1
+      placed++
+      break
+    }
+  }
+  world.bunch.left = 0
+  world.modeIn = 0
+  world.counts.seeded = placed
+}
+
+/** Whether the traffic is to be put out round the player afresh: nothing out yet, or the player has jumped (`NEAR.jump`). */
+export function needsSeeding(world: TrafficWorld, rider: ScooterState): boolean {
+  const at = rider.rider.phase === 'on' ? rider : rider.rider
+  return !world.lastAt || Math.hypot(at.x - world.lastAt.x, at.z - world.lastAt.z) > NEAR.jump
+}
+
 export function stepTraffic(
   world: TrafficWorld,
   rider: ScooterState,
@@ -3342,6 +3787,8 @@ export function stepTraffic(
   dt: number,
   /** How many vehicles may drive properly at once (see `RAIL`). */
   fullCap = 20,
+  /** Within this of the camera everything drives properly, whatever the cap: the detailed models' reach and a little (Traffic.tsx). */
+  alwaysWithin = 40,
 ) {
   const { roadLanes, walkLanes, random } = world
   const rules = TRAFFIC_RULES
@@ -3376,7 +3823,7 @@ export function stepTraffic(
   const tick = world.modeIn <= 0
   if (tick) {
     world.modeIn = RAIL.every
-    chooseModes(world, activeVehicles, at, fullCap)
+    chooseModes(world, activeVehicles, at, fullCap, alwaysWithin)
   }
   let spawnsLeft = tick ? RAIL.spawns : 0
   // Traffic up on the flyovers and on the ground never meet: each deals only with its own level,
@@ -3411,6 +3858,12 @@ export function stepTraffic(
   planJunctions(world.junctions, roadLanes, fullGround, world.signals, world.signalClock, (vehicle, steps) => laneAhead(vehicle, roadLanes, steps, random), dt)
 
   const outNow = Math.round(vehicleCount * world.density)
+  // The start of a ride, or a jump across the map: the traffic is put out round the player at once (`NEAR`).
+  if (needsSeeding(world, rider)) seedTraffic(world, activeVehicles, at, outNow)
+  world.lastAt ??= { x: 0, z: 0 }
+  world.lastAt.x = at.x
+  world.lastAt.z = at.z
+  let recycleLeft = tick ? NEAR.most : 0
   for (let index = 0; index < activeVehicles.length; index++) {
     const vehicle = activeVehicles[index]
     // Empty or driven by the player, it isn't traffic: it stands, or goes where they drive it.
@@ -3418,114 +3871,54 @@ export function stepTraffic(
       stepTaken(vehicle, rider, at)
       continue
     }
-    const tooFar = Math.hypot(vehicle.x - at.x, vehicle.z - at.z) > rules.vehicleRemoveAt
-    if (vehicle.lane === -1 || tooFar) {
+    const away = Math.hypot(vehicle.x - at.x, vehicle.z - at.z)
+    let gone = vehicle.lane === -1 || away > rules.vehicleRemoveAt
+    // Out of the camera's sight and past `NEAR.reach`, or well behind: taken away, to come back ahead (`NEAR`).
+    if (
+      !gone && recycleLeft > 0 && spawnsLeft > 0 && index < outNow && !vehicle.taken && !vehicle.body && !vehicle.fallen && !vehicle.halt && !vehicle.riderOff &&
+      (away > NEAR.reach || (away > NEAR.behind && !notBehind(world, at, vehicle.x, vehicle.z))) &&
+      world.railClock >= (vehicle.lookAgainAt ?? 0) &&
+      hiddenFromView(world, vehicle.x, vehicle.z, () => (vehicle.lookAgainAt = world.railClock + NEAR.lookAgain))
+    ) {
+      gone = true
+      recycleLeft--
+      world.counts.recycled = (world.counts.recycled ?? 0) + 1
+    }
+    if (gone) {
       // Already off the road, it waits for its turn to be put back on: a few each tenth of a second.
       // One that found no place (a bus where no buses run) waits a moment before trying again, so it doesn't take every turn.
       if (vehicle.lane === -1 && vehicle.rail && Math.abs(vehicle.x) > 1e5 && (spawnsLeft <= 0 || index >= outNow || world.railClock < (vehicle.retryAt ?? 0))) continue
-      vehicle.rail = true
-      vehicle.taken = undefined
-      vehicle.abandoned = false
-      if (vehicle.body) world.physics.removeBody(vehicle)
-      vehicle.rotation = null
-      vehicle.fallen = null
-      vehicle.lift = 0
-      vehicle.deck = 0
-      vehicle.lane = -1
-      if (vehicle.thrownRider) {
-        if (vehicle.thrownRider.body) world.physics.removeBody(vehicle.thrownRider)
-        mountRider(vehicle, vehicle.thrownRider)
-      }
-      // Busier streets take more of the traffic (streetPresets.ts), and buses keep to the main roads.
-      // In a jam, lanes near its heart take traffic whatever their street's weight: it bunches there.
-      const jam = world.jam
-      const inJam = (lane: Lane) => jam !== null && Math.hypot(lane.startX - jam.x, lane.startZ - jam.z) < jam.reach * 0.6 && random() < jam.amount
-      // Side lanes get far less than their share (`SIDE_LANES`), and most of what appears is heading
-      // towards the player, not away: traffic that comes past, not traffic that was never seen.
-      const towards = (lane: Lane) => lane.forwardX * (at.x - lane.startX) + lane.forwardZ * (at.z - lane.startZ) > 0 || random() < BUNCH.awayShare
-      const isFree = (lane: Lane) =>
-        (vehicle.kind !== 'bus' || lane.buses === true) &&
-        !lane.closed &&
-        !lane.inJunction &&
-        (inJam(lane) || random() < ((lane.weight ?? 1) / MAX_LANE_WEIGHT) ** BUNCH.sideLanes) &&
-        towards(lane) &&
-        activeVehicles.every(
-          (other) =>
-            other.lane === -1 ||
-            Math.hypot(other.x - lane.startX, other.z - lane.startZ) >= Math.max(rules.spawnGap, other.halfLength + vehicle.halfLength + 2),
-        )
+      takeOffRoad(world, vehicle)
       // Quieter times of day keep some vehicles in: off the road, far away, until it's busy again.
-      if (index >= outNow || spawnsLeft <= 0) {
-        vehicle.x = 1e6
-        vehicle.z = 1e6
-        continue
-      }
+      if (index >= outNow || spawnsLeft <= 0) continue
       spawnsLeft--
-      // In bunches, as traffic comes: the next few appear close behind the last one put out, on its lane.
+      // In bunches, as traffic comes: the next few appear close behind the last one put out, on its lane, where that's out of sight too.
       const bunch = world.bunch
-      let lane = -1
-      let bunchAlong = -1
-      if (bunch.left > 0 && bunch.lane >= 0 && !roadLanes[bunch.lane].closed && (vehicle.kind !== 'bus' || roadLanes[bunch.lane].buses === true)) {
+      let place: { lane: number; along: number; seen: boolean } | null = null
+      if (bunch.left > 0 && bunch.lane >= 0 && laneTakes(vehicle, roadLanes[bunch.lane])) {
         bunch.left--
-        bunchAlong = bunch.along - vehicle.halfLength - bunch.halfLength - (vehicle.nimble ? BUNCH.gapNimble : BUNCH.gap) * (0.6 + random())
-        if (bunchAlong > 0.5) lane = bunch.lane
+        const along = bunch.along - vehicle.halfLength - bunch.halfLength - (vehicle.nimble ? BUNCH.gapNimble : BUNCH.gap) * (0.6 + random())
+        const lane = roadLanes[bunch.lane]
+        const x = lane.startX + lane.forwardX * along
+        const z = lane.startZ + lane.forwardZ * along
+        if (along > 0.5 && Math.hypot(x - at.x, z - at.z) > NEAR.from && hiddenFromView(world, x, z) && roomAt(vehicle, activeVehicles, x, z, 0.5)) place = { lane: bunch.lane, along, seen: false }
       }
-      if (lane === -1) lane = findLaneInRing(
-        roadLanes,
-        at.x,
-        at.z,
-        rules.vehicleSpawnMin,
-        rules.vehicleSpawnMax,
-        random,
-        isFree,
-        150,
-      )
-      if (lane === -1) {
-        vehicle.x = 1e6
-        vehicle.z = 1e6
-        vehicle.retryAt = world.railClock + 1 + random() * 2
+      const leads = place === null
+      place ??= findPlaceNear(world, vehicle, activeVehicles, at)
+      if (!place) {
+        vehicle.retryAt = world.railClock + 0.5 + random()
         spawnsLeft++
         continue
       }
-      placeOnLane(vehicle, roadLanes, lane, random)
-      if (bunchAlong > 0.5) {
-        vehicle.along = bunchAlong
-        vehicle.x = roadLanes[lane].startX + roadLanes[lane].forwardX * bunchAlong
-        vehicle.z = roadLanes[lane].startZ + roadLanes[lane].forwardZ * bunchAlong
-      } else bunch.left = random() < BUNCH.chance ? 1 + Math.floor(random() * BUNCH.most) : 0
-      bunch.lane = lane
-      bunch.along = vehicle.along
+      putOnLane(world, vehicle, place.lane, place.along, vehicle.cruiseSpeed)
+      // Put out where the camera sees it: it fades in from now.
+      vehicle.fadeFrom = place.seen ? world.railClock : undefined
+      if (leads) bunch.left = random() < BUNCH.chance ? 1 + Math.floor(random() * BUNCH.most) : 0
+      bunch.lane = place.lane
+      bunch.along = place.along
       bunch.halfLength = vehicle.halfLength
-      vehicle.file = Math.floor(random() * 6)
-      vehicle.fileShift = fileOffset(vehicle, roadLanes[lane])
-      vehicle.x += roadLanes[lane].forwardZ * vehicle.fileShift
-      vehicle.z -= roadLanes[lane].forwardX * vehicle.fileShift
-      vehicle.railSpeed = vehicle.cruiseSpeed
-      vehicle.railStamp = world.railClock
-      vehicle.detailed = undefined
-      vehicle.deck = deckHeightOn(roadLanes[lane], vehicle.along, world.decks)
-      vehicle.lift = vehicle.deck
-      vehicle.speed = vehicle.cruiseSpeed
-      vehicle.waiting = 0
-      vehicle.pinned = 0
-      vehicle.recovery = 1
-      vehicle.shift = 0
-      vehicle.shiftTarget = 0
-      vehicle.crossing = null
-      vehicle.claim = false
-      vehicle.heldFor = 0
-      vehicle.knot = 0
-      vehicle.backedOff = 0
-      vehicle.holdOff = 0
-      vehicle.halt = null
-      vehicle.hazard = false
-      vehicle.reversing = false
-      vehicle.setOffIn = undefined
-      vehicle.barging = null
-      vehicle.indicator = 0
-      vehicle.braking = false
-      // Never on top of another: a lane can start clear and still run through one a little way along.
-      if (activeVehicles.some((other) => other !== vehicle && other.lane !== -1 && Math.abs(other.x - vehicle.x) < 30 && capsuleDistance(vehicle, other) < vehicle.radius + other.radius + 1.5)) {
+      // Never on top of another: its own file can run through one beside the point that was checked.
+      if (!roomAsPlaced(vehicle, activeVehicles, 1.5)) {
         vehicle.lane = -1
         vehicle.x = 1e6
         vehicle.z = 1e6

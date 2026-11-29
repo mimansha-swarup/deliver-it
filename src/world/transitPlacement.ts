@@ -924,33 +924,60 @@ const DECK_CELL = 16
  * gets no barrier: none drawn (Transit.tsx) and none solid (below).
  */
 const JOIN = { inside: 0.9, level: 1.3, piece: 2 }
-const deckBounds = new WeakMap<Flyover, [number, number, number, number]>()
+
+/**
+ * Every deck's stretches, filed in squares of `SEGMENT_CELL` metres by the ground each one's roadway
+ * covers, in deck order and then along each deck: asked of every barrier point of every deck, a
+ * search of all of them was a second of the load. Made the first time a list of decks is asked
+ * about, after their paths are settled (they never change after planning).
+ */
+type DeckSegment = { deck: Flyover; deckIndex: number; i: number }
+const SEGMENT_CELL = 16
+const segmentGrids = new WeakMap<Flyover[], Map<number, DeckSegment[]>>()
+const segmentKey = (cellX: number, cellZ: number) => (cellX + 5000) * 10000 + (cellZ + 5000)
+function segmentsNear(decks: Flyover[], x: number, z: number): DeckSegment[] {
+  let grid = segmentGrids.get(decks)
+  if (!grid) {
+    grid = new Map()
+    decks.forEach((deck, deckIndex) => {
+      const { points } = deck.path
+      const half = deck.width / 2 + 0.5
+      for (let i = 1; i < points.length; i++) {
+        const [ax, az] = points[i - 1]
+        const [bx, bz] = points[i]
+        for (let cellX = Math.floor((Math.min(ax, bx) - half) / SEGMENT_CELL); cellX <= Math.floor((Math.max(ax, bx) + half) / SEGMENT_CELL); cellX++) {
+          for (let cellZ = Math.floor((Math.min(az, bz) - half) / SEGMENT_CELL); cellZ <= Math.floor((Math.max(az, bz) + half) / SEGMENT_CELL); cellZ++) {
+            const key = segmentKey(cellX, cellZ)
+            const cell = grid?.get(key)
+            if (cell) cell.push({ deck, deckIndex, i })
+            else grid?.set(key, [{ deck, deckIndex, i }])
+          }
+        }
+      }
+    })
+    segmentGrids.set(decks, grid)
+  }
+  return grid.get(segmentKey(Math.floor(x / SEGMENT_CELL), Math.floor(z / SEGMENT_CELL))) ?? NO_SEGMENTS
+}
+const NO_SEGMENTS: DeckSegment[] = []
+
 export function onAnotherDeck(decks: Flyover[], own: Flyover, x: number, z: number, height: number): boolean {
-  for (const deck of decks) {
+  for (const { deck, i } of segmentsNear(decks, x, z)) {
     if (deck === own) continue
     const { points } = deck.path
-    let bounds = deckBounds.get(deck)
-    if (!bounds) {
-      bounds = [Infinity, Infinity, -Infinity, -Infinity]
-      for (const [px, pz] of points) bounds = [Math.min(bounds[0], px), Math.min(bounds[1], pz), Math.max(bounds[2], px), Math.max(bounds[3], pz)]
-      deckBounds.set(deck, bounds)
-    }
     const half = deck.width / 2
-    if (x < bounds[0] - half || z < bounds[1] - half || x > bounds[2] + half || z > bounds[3] + half) continue
-    for (let i = 1; i < points.length; i++) {
-      const [ax, az] = points[i - 1]
-      const [bx, bz] = points[i]
-      const ex = bx - ax
-      const ez = bz - az
-      const lengthSquared = ex * ex + ez * ez
-      if (lengthSquared < 0.01) continue
-      // Measured to the nearest point of this stretch, its ends included: at a bend, a point in the
-      // wedge between two stretches is "past the end" of both, and was taken to be off the deck (a
-      // barrier was then left standing across the road there, unseen).
-      const t = Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / lengthSquared))
-      if (Math.hypot(x - (ax + ex * t), z - (az + ez * t)) > half - JOIN.inside) continue
-      if (Math.abs(deck.heights[i - 1] + (deck.heights[i] - deck.heights[i - 1]) * t - height) < JOIN.level) return true
-    }
+    const [ax, az] = points[i - 1]
+    const [bx, bz] = points[i]
+    const ex = bx - ax
+    const ez = bz - az
+    const lengthSquared = ex * ex + ez * ez
+    if (lengthSquared < 0.01) continue
+    // Measured to the nearest point of this stretch, its ends included: at a bend, a point in the
+    // wedge between two stretches is "past the end" of both, and was taken to be off the deck (a
+    // barrier was then left standing across the road there, unseen).
+    const t = Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / lengthSquared))
+    if (Math.hypot(x - (ax + ex * t), z - (az + ez * t)) > half - JOIN.inside) continue
+    if (Math.abs(deck.heights[i - 1] + (deck.heights[i] - deck.heights[i - 1]) * t - height) < JOIN.level) return true
   }
   return false
 }
@@ -964,24 +991,22 @@ const STACKED = 0.4
 /** The heights of every other deck whose roadway is over or under a point. */
 function roadwaysAt(decks: Flyover[], own: Flyover, x: number, z: number): number[] {
   const heights: number[] = []
-  for (const deck of decks) {
-    if (deck === own) continue
+  // The first stretch of each deck that's over the point: the cell lists them in deck order, then along it.
+  let lastDeck = -1
+  for (const { deck, deckIndex, i } of segmentsNear(decks, x, z)) {
+    if (deck === own || deckIndex === lastDeck) continue
     const { points } = deck.path
     const half = deck.width / 2
-    const bounds = deckBounds.get(deck)
-    if (bounds && (x < bounds[0] - half || z < bounds[1] - half || x > bounds[2] + half || z > bounds[3] + half)) continue
-    for (let i = 1; i < points.length; i++) {
-      const [ax, az] = points[i - 1]
-      const [bx, bz] = points[i]
-      const ex = bx - ax
-      const ez = bz - az
-      const lengthSquared = ex * ex + ez * ez
-      if (lengthSquared < 0.01) continue
-      const t = Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / lengthSquared))
-      if (Math.hypot(x - (ax + ex * t), z - (az + ez * t)) > half) continue
-      heights.push(deck.heights[i - 1] + (deck.heights[i] - deck.heights[i - 1]) * t)
-      break
-    }
+    const [ax, az] = points[i - 1]
+    const [bx, bz] = points[i]
+    const ex = bx - ax
+    const ez = bz - az
+    const lengthSquared = ex * ex + ez * ez
+    if (lengthSquared < 0.01) continue
+    const t = Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / lengthSquared))
+    if (Math.hypot(x - (ax + ex * t), z - (az + ez * t)) > half) continue
+    heights.push(deck.heights[i - 1] + (deck.heights[i] - deck.heights[i - 1]) * t)
+    lastDeck = deckIndex
   }
   return heights
 }

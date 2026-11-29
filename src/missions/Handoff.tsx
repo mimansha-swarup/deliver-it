@@ -226,6 +226,7 @@ function setShot(
   liveShot.lookX = lookX
   liveShot.lookZ = lookZ
   liveShot.active = true
+  liveShot.by = 'handoff'
 }
 
 /** A slow drift, which keeps the shot alive while it's held. */
@@ -371,9 +372,9 @@ export function Handoff({
       arrivedAt.current = null
       if (game.phase === 'handingOver') setShot(carrier(state), getStandingSpot(carrier(state).x, carrier(state).z, customer), collisions)
       // The shot of the two of them is held under the result card, and let go when it closes.
-      else if (!game.lastReward) liveShot.active = false
+      else if (!game.lastReward && liveShot.by === 'handoff') liveShot.active = false
     }
-    if (liveShot.active && game.phase !== 'handingOver' && !game.lastReward) liveShot.active = false
+    if (liveShot.active && liveShot.by === 'handoff' && game.phase !== 'handingOver' && !game.lastReward) liveShot.active = false
     phaseTime.current += dt
     idleTime.current += dt
 

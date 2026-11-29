@@ -235,6 +235,11 @@ export function createCrashPhysics(R: RapierModule, collisions: CollisionWorld) 
     body.setNextKinematicRotation({ x: qx, y: qy, z: qz, w: qw })
   }
 
+  /** A pusher's box made another size (the rider's, as they change vehicle): half its width, height and length. */
+  const resizePusher = (body: RigidBody, [hx, hy, hz]: [number, number, number]) => {
+    body.collider(0).setHalfExtents({ x: hx, y: hy, z: hz })
+  }
+
   /** Instant, as something launched from where this was mustn't touch it on the way out. */
   const hidePusher = (body: RigidBody) => {
     body.setTranslation({ x: 0, y: OUT_OF_THE_WAY, z: 0 }, false)
@@ -313,5 +318,5 @@ export function createCrashPhysics(R: RapierModule, collisions: CollisionWorld) 
     world.step()
   }
 
-  return { world, createPusher, movePusher, hidePusher, addBody, launch, readBack, removeBody, step, wallsNear }
+  return { world, createPusher, movePusher, resizePusher, hidePusher, addBody, launch, readBack, removeBody, step, wallsNear }
 }

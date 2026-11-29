@@ -836,8 +836,9 @@ function startCrash(state: ScooterState, side: number, strength: number, travelX
   // Nobody's thrown from a vehicle they aren't on (it was parked, and something hit it).
   if (state.rider.phase === 'on' && Math.hypot(travelX, travelZ) > SCOOTER.throwOffSpeed) {
     throwRiderOff(state, travelX, travelZ)
-    // The box comes off its rack too (only the rider's own scooter carries one: Scooter.tsx draws it).
-    dropBag(state, travelX, travelZ)
+    // The box comes off its rack too: only the rider's own scooter carries one (Scooter.tsx draws it),
+    // not a motorbike borrowed off the street, whose crash threw a Deliver It box that was never on it.
+    if (tuning.box) dropBag(state, travelX, travelZ)
   }
 }
 

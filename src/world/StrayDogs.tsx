@@ -8,6 +8,8 @@ import { QUALITY_PRESETS } from '../game/qualitySettings'
 import type { TrafficWorld } from '../traffic/trafficLogic'
 import { groundLift } from './groundLift'
 import { createDog } from './dogShape'
+import { addBody, removeFootprint, type CollisionWorld, type Footprint } from './collision'
+import { ANIMAL_BODY } from './storyPlacement'
 import { PAVEMENT_HEIGHT } from './surface'
 
 /** `useFrame`, timed under its step for `?debug=2` (dev/frameTimes.ts). */
@@ -16,11 +18,14 @@ const useFrame = timedFrame('pedestrians')
 /*
  * Stray dogs on the move (the ones asleep on the footpaths are story props: StoryProps.tsx). A
  * handful near the rider trot along the footpaths, stop to sniff about, and trot on; the horn
- * close by sends one off at a run. They keep to the footpath and are not solid: nobody can run a
- * dog over. One instanced shape, the sleeping dog's own, so one draw call for all of them.
+ * close by sends one off at a run, and so does the rider coming within `SHY.within` metres. Within
+ * `SOLID` metres of the rider each is solid along its body (moved with it each frame): nobody rides
+ * or walks through a dog, as they did. One instanced shape (dogShape.ts), one draw call for all.
  *
- * Within `ANIMATE` metres a dog is moved every frame and bobs as it trots; further off it's moved
- * ten times a second and doesn't bob. Low has two, the other qualities five.
+ * Within `ANIMATE` metres a dog is moved every frame, bobs, and its legs swing in the trot, diagonal
+ * pairs together (the shape's `aLeg`, each copy's `aGait`: where it is in its stride and how far
+ * the legs swing); further off it's moved ten times a second and stands still-legged. Low has two,
+ * the other qualities five.
  */
 
 const COATS = ['#b98a5a', '#8a6a48', '#d8cdb8', '#4a4038', '#c9a878']
@@ -29,17 +34,46 @@ const RING = { from: 45, to: 110, gone: 130 }
 const PACE = { trot: 1.9, run: 4.6 }
 /** The horn within this many metres startles a dog, for this many seconds. */
 const HORN = { reach: 22, seconds: 3.5 }
+/** The rider coming this near, moving at more than `moving` m/s (or this near at all, on foot or still), sends a dog off for `seconds`. */
+const SHY = { within: 4, near: 1.6, moving: 0.5, seconds: 2.5 }
+/** Within this of the rider a dog is solid. */
+const SOLID = 6
+/** How far the legs swing either way in the trot and the run, in radians. */
+const STRIDE = { trot: 0.42, run: 0.62 }
 
-type Dog = { lane: number; along: number; x: number; z: number; heading: number; pause: number; trotFor: number; startled: number; phase: number; owed: number }
+type Dog = { lane: number; along: number; x: number; z: number; heading: number; pause: number; trotFor: number; startled: number; phase: number; owed: number; body: Footprint | null }
+
+/** The legs' swing (`aLeg`, `aGait`): each leg turns about its shoulder or hip, along the dog's length. */
+function addTrot(shader: THREE.WebGLProgramParametersWithUniforms) {
+  shader.vertexShader = shader.vertexShader
+    .replace('void main() {', 'attribute vec3 aLeg;\nattribute vec2 aGait;\nvoid main() {')
+    .replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+  if (aLeg.x != 0.0) {
+    float swing = aLeg.x * sin(aGait.x) * aGait.y;
+    vec2 fromJoint = transformed.yz - aLeg.yz;
+    transformed.yz = aLeg.yz + vec2(cos(swing) * fromJoint.x - sin(swing) * fromJoint.y, sin(swing) * fromJoint.x + cos(swing) * fromJoint.y);
+  }`,
+    )
+}
 
 const place = new THREE.Object3D()
 const colour = new THREE.Color()
 
-export function StrayDogs({ traffic }: { traffic: TrafficWorld }) {
+export function StrayDogs({ traffic, collisions }: { traffic: TrafficWorld; collisions: CollisionWorld }) {
   const count = useGameStore((state) => (QUALITY_PRESETS[state.quality].kitDetail === 0 ? 2 : 5))
   const mesh = useRef<THREE.InstancedMesh>(null)
   const geometry = useMemo(() => createDog(), [])
   useEffect(() => () => geometry.dispose(), [geometry])
+  // Each copy's place in its stride and how far its legs swing (`addTrot`), kept on the shape.
+  useLayoutEffect(() => {
+    const attribute = new THREE.InstancedBufferAttribute(new Float32Array(count * 2), 2)
+    attribute.setUsage(THREE.DynamicDrawUsage)
+    geometry.setAttribute('aGait', attribute)
+  }, [geometry, count])
+  /** Where the rider was last frame, for how fast they're going. */
+  const riderWas = useRef({ x: 0, z: 0 })
   /** The dogs: kept between frames, and made again if the quality changes how many there are. */
   const pack = useRef<Dog[]>([])
   const heard = useRef(0)
@@ -61,9 +95,17 @@ export function StrayDogs({ traffic }: { traffic: TrafficWorld }) {
 
   useFrame((_, delta) => {
     if (!mesh.current) return
-    if (pack.current.length !== count) pack.current = Array.from({ length: count }, (_, index) => ({ lane: -1, along: 0, x: 1e6, z: 1e6, heading: 0, pause: 0, trotFor: 4, startled: 0, phase: index * 1.7, owed: index * 0.02 }))
+    if (pack.current.length !== count) {
+      for (const dog of pack.current) if (dog.body) removeFootprint(collisions, dog.body)
+      pack.current = Array.from({ length: count }, (_, index) => ({ lane: -1, along: 0, x: 1e6, z: 1e6, heading: 0, pause: 0, trotFor: 4, startled: 0, phase: index * 1.7, owed: index * 0.02, body: null }))
+    }
     const dogs = pack.current
+    const gait = mesh.current.geometry.getAttribute('aGait') as THREE.InstancedBufferAttribute | undefined
+    if (!gait) return
     const step = Math.min(delta, 0.1)
+    const riderSpeed = Math.hypot(livePlayer.x - riderWas.current.x, livePlayer.z - riderWas.current.z) / Math.max(delta, 1e-3)
+    riderWas.current.x = livePlayer.x
+    riderWas.current.z = livePlayer.z
     const lanes = traffic.walkLanes
     const honked = liveHorn.at !== heard.current
     heard.current = liveHorn.at
@@ -73,6 +115,11 @@ export function StrayDogs({ traffic }: { traffic: TrafficWorld }) {
     for (let index = 0; index < dogs.length; index++) {
       const dog = dogs[index]
       const away = Math.hypot(dog.x - livePlayer.x, dog.z - livePlayer.z)
+      // Solid only near the rider: taken out of the walls when it's further off, or gone.
+      if (dog.body && (dog.lane === -1 || away > SOLID)) {
+        removeFootprint(collisions, dog.body)
+        dog.body = null
+      }
       if (dog.lane === -1 || away > RING.gone) {
         // Off somewhere: it turns up again on a footpath a little way off, one try now and then.
         if (dog.lane !== -1) changed = true
@@ -100,6 +147,8 @@ export function StrayDogs({ traffic }: { traffic: TrafficWorld }) {
       }
       out++
       if (honked && away < HORN.reach) dog.startled = HORN.seconds
+      // The rider coming on: it trots off out of the way, as street dogs do (any rider right by it, even still).
+      if ((away < SHY.within && riderSpeed > SHY.moving) || away < SHY.near) dog.startled = Math.max(dog.startled, SHY.seconds)
       // Far off, ten times a second.
       const near = away < ANIMATE
       dog.owed += step
@@ -143,9 +192,15 @@ export function StrayDogs({ traffic }: { traffic: TrafficWorld }) {
         dog.heading += Math.atan2(Math.sin(wanted - dog.heading), Math.cos(wanted - dog.heading)) * Math.min(1, dt * 7)
       }
       dog.phase += pace * dt * 5.5
-      // The trot: a small bob and rock, only where it can be seen. Standing, the head goes down to sniff.
+      // The trot: a small bob and rock, and the legs swinging, only where it can be seen. Standing, the head goes down to sniff.
       const bob = near && pace > 0 ? Math.abs(Math.sin(dog.phase)) * 0.035 : 0
-      const rock = near ? (pace > 0 ? Math.sin(dog.phase) * 0.05 : 0.16) : 0
+      const rock = near ? (pace > 0 ? Math.sin(dog.phase) * 0.04 : 0.16) : 0
+      gait.setXY(index, dog.phase, near && pace > 0 ? (pace > PACE.trot ? STRIDE.run : STRIDE.trot) : 0)
+      // Solid where it is now, near the rider.
+      if (away < SOLID) {
+        if (dog.body) removeFootprint(collisions, dog.body)
+        dog.body = addBody(collisions, dog.x, dog.z, dog.heading, ...ANIMAL_BODY.dog)
+      }
       place.position.set(dog.x, Math.max(PAVEMENT_HEIGHT, groundLift.at(dog.x, dog.z)) + bob, dog.z)
       place.rotation.set(rock, dog.heading, 0, 'YXZ')
       place.scale.setScalar(1)
@@ -161,13 +216,14 @@ export function StrayDogs({ traffic }: { traffic: TrafficWorld }) {
         mesh.current.setMatrixAt(index, place.matrix)
       }
       mesh.current.instanceMatrix.needsUpdate = true
+      gait.needsUpdate = true
     }
     lifeCounts.dogs = out
   })
 
   return (
     <instancedMesh key={count} ref={mesh} args={[geometry, undefined, count]} frustumCulled={false}>
-      <meshStandardMaterial vertexColors roughness={0.9} />
+      <meshStandardMaterial vertexColors roughness={0.9} onBeforeCompile={addTrot} />
     </instancedMesh>
   )
 }
