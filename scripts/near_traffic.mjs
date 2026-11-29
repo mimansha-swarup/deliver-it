@@ -8,7 +8,7 @@
  *     SPOTS=27th-main node --experimental-websocket scripts/drive.mjs scripts/near_traffic.mjs 1440x810 --windowed
  *
  * BASE the build's address; SPOTS the `?spawn=` places (27th-main, hosur-road, agara-flyover); HOUR (18);
- * QUALITY (high); RIDE=1 rides forward at a steady speed after the first ten seconds instead of standing.
+ * QUALITY (high); EXTRA more of the address (`&shadercheck`); RIDE=1 rides forward at a steady speed after the first ten seconds instead of standing.
  * The load is from Explore pressed to the cover lifting, with the timeline's own marks. Counts are best
  * taken headless (leave out --windowed): a window can take the keyboard, and keys typed on the machine ride the scooter.
  */
@@ -35,12 +35,12 @@ if (cam) {
   const m = cam.projectionMatrix.clone().multiply(cam.matrixWorldInverse.clone())
   seen = out.filter((v) => { const e = m.elements; const x = v.x, y = 1, z = v.z; const w = e[3]*x + e[7]*y + e[11]*z + e[15]; if (w <= 0) return false; const nx = (e[0]*x + e[4]*y + e[8]*z + e[12]) / w; const ny = (e[1]*x + e[5]*y + e[9]*z + e[13]) / w; return Math.abs(nx) < 1 && Math.abs(ny) < 1 && d(v) < 150 }).length
 }
-return { x: Math.round(at.x), z: Math.round(at.z), in30: out.filter((v) => d(v) < 30).length, in75: out.filter((v) => d(v) < 75).length, in150: out.filter((v) => d(v) < 150).length, out: out.length, onScreenWithin150: seen }`
+return { fading: out.filter((v) => v.fadeFrom !== undefined && (window.__deliverItTraffic.world?.railClock ?? 0) - v.fadeFrom < 0.9).length, x: Math.round(at.x), z: Math.round(at.z), in30: out.filter((v) => d(v) < 30).length, in75: out.filter((v) => d(v) < 75).length, in150: out.filter((v) => d(v) < 150).length, out: out.length, onScreenWithin150: seen }`
 
 export async function run(page) {
   const out = {}
   for (const spot of SPOTS) {
-    await page.goto(`${BASE}/?debug&spawn=${spot}&hour=${HOUR}&weather=clear`, 500 + Number(process.env.TITLE_WAIT ?? 0) * 1000)
+    await page.goto(`${BASE}/?debug&spawn=${spot}&hour=${HOUR}&weather=clear${process.env.EXTRA ?? ''}`, 500 + Number(process.env.TITLE_WAIT ?? 0) * 1000)
     await page.evaluate(`for (let i = 0; i < 400 && ![...document.querySelectorAll('.menu-button')].some((b) => /explore/i.test(b.textContent)); i++) await new Promise((r) => setTimeout(r, 50)); [...document.querySelectorAll('.menu-button')].find((b) => /explore/i.test(b.textContent)).click()`)
     const pressed = Date.now()
     await page.evaluate(`const sleep = (ms) => new Promise((r) => setTimeout(r, ms)); for (let i = 0; i < 100 && !document.querySelector('.loading-screen'); i++) await sleep(50); for (let i = 0; i < 1200 && (document.querySelector('.loading-screen') || !window.__deliverItScooter); i++) await sleep(50)`)
@@ -69,7 +69,7 @@ export async function run(page) {
     out[spot] = {
       loadSeconds,
       first10s: { in30: range(first, 'in30'), in75: range(first, 'in75'), in150: range(first, 'in150'), onScreen: range(first, 'onScreenWithin150'), out: range(first, 'out') },
-      at30s: { in30: range(later, 'in30'), in75: range(later, 'in75'), in150: range(later, 'in150'), onScreen: range(later, 'onScreenWithin150'), out: range(later, 'out') },
+      at30s: { fading: range(later, 'fading'), in30: range(later, 'in30'), in75: range(later, 'in75'), in150: range(later, 'in150'), onScreen: range(later, 'onScreenWithin150'), out: range(later, 'out') },
       atSpawn: first[0],
       perSecond30: first.map((c) => c.in30).join(" "),
       perSecond75: first.map((c) => c.in75).join(" "),

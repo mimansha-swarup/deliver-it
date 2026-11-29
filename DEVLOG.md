@@ -12189,6 +12189,29 @@ moving copy's speed jumps from one frame to the next, against its mean): Hosur R
 carried on by its speed for the time it's owed, so it moves every frame (`FAR_CARRY`); one the
 player drives never is.
 
+**Stand-ins that hopped as they changed** ("in the blocky form they seem to teleport short
+distances"). Counted over 10 s on Hosur Road, 45 vehicles went from driving properly to their rails or
+back, all at 39 to 41 m: everything within 40 m always drives properly, with no margin, so one
+hovering there went back and forth, changing model and jumping each time. Now:
+- **A margin and a pause**: onto its rails only past 48 m (`RAIL.alwaysUntil`), and no change again
+  for 1.5 s unless it must (`RAIL.settle`). The most changes for one vehicle in 10 s went from 6 to 2:
+  once on the way in, once on the way out.
+- **Each change in place.** Off its rails it steps back along its lane to about where its stand-in
+  was drawn (`stepBackToDrawn`); onto them it goes on ahead by its speed times the drawing delay, and
+  its stand-in's path starts as one it has been coming along at that speed (`writeRails`), where it
+  used to start still and stop for that moment. The delay is 0.14 s (`RAIL.drawnBehind`). Measured
+  frame by frame, the drawn jump at a change against the distance it should have gone: 0.18 to 0.23 m
+  at the median and about 1 m at most, at 40 to 50 m off; on every other frame, 90% within 2 cm.
+
+**The road ahead, faded in.** On a long straight road nothing out of sight is ahead, and the stretch in
+front of a player standing on Hosur Road emptied. A third of the vehicles put back out may now go in
+sight, 125 to 150 m up the road the camera looks along (within 12 m of its line of sight:
+`NEAR.inView`), and fade in there over 0.9 s, dithered as the camera's see-through is
+(`RAILS_SEEN_THROUGH`, `fadeFrom`); one fading stays a stand-in until it's whole. Up to three are
+fading at a time. The near counts hold (at 30 s: 27th Main 9 within 30 m and 25 to 34 within 75 m,
+Hosur Road 20 to 23 and 49 to 51, Agara 21 to 22 and 43 to 47). This goes against "never popping in
+visibly" by choice: it was asked for once the empty road ahead was seen.
+
 **The bus's wheels** were 14-sided, an octagon beside the camera: 32 sides for the tyre and 20 for
 the rim, with the cylinder's own smooth normals (the bus built in code recomputed them after the
 wheels were merged in, which made every side flat). The traffic's other wheels come from the models
@@ -12220,9 +12243,8 @@ Not done, or not as asked:
   title screen (where the planning and the parts' heaviest shapes are done) it's 5.5 to 6.3 s.
   Under 8 s pressed at once needs the planning off the main thread (a worker) or kept between
   visits; neither is done.
-- Riding fast down a long straight road, nothing comes the other way from beyond view: traffic
-  is only put out where it can't be seen, so on a straight it comes from the side streets and from
-  behind. Standing, and at junctions, the counts above hold.
+- A vehicle changing between its stand-in and its model still moves up to a metre in that frame,
+  and the stand-in swaps for the detailed model there (40 to 48 m off).
 - Hosur Road and Agara start far fuller than asked (20 to 29 within 30 m, 55 to 74 within 75 m): the busiest roads take
   most of the share. Not thinned.
 - The crash on a borrowed motorbike, and a bus driven into parked scooters, weren't played: the

@@ -515,6 +515,10 @@ export type Vehicle = Mover & {
   fileShift: number
   /** Not put back on the road before this, on the world's `railClock`: it found no place last time. */
   retryAt?: number
+  /** When it last went onto its rails or off them, on the `railClock` (`RAIL.settle`). */
+  modeAt?: number
+  /** Put back on the road where the camera could see it, at this time on the `railClock`: it fades in over `NEAR.fade` seconds. */
+  fadeFrom?: number
   /** Seen by the camera when last looked at, far off: not looked at again before this (`NEAR.lookAgain`). */
   lookAgainAt?: number
   /** Drawn with its detailed model (vehicleLod.ts keeps this). */
@@ -3203,7 +3207,7 @@ function stepDrivers(world: TrafficWorld, rider: ScooterState, dt: number) {
  */
 const BUNCH = { chance: 0.6, most: 4, gap: 5, gapNimble: 2.2, sideLanes: 1.3, awayShare: 0.3 }
 
-export const RAIL = { fullWithin: 120, fullUntil: 135, always: 40, every: 0.1, most: 0.25, look: 28, spawns: 6, patience: 3, stuck: 40 }
+export const RAIL = { fullWithin: 120, fullUntil: 135, always: 40, alwaysUntil: 48, settle: 1.5, drawnBehind: 0.14, every: 0.1, most: 0.25, look: 28, spawns: 6, patience: 3, stuck: 40 }
 /** Where a two-wheeler on rails goes to filter past standing traffic: between the lanes, or along the kerb. Sideways from its lane, in metres (left is positive). */
 const RAIL_LINES = [-1.5, 0.9]
 /** People further than `from` metres from the player are stepped `1 / every` times a second, and only walk along: no crossing, no stepping aside. */
@@ -3250,6 +3254,30 @@ function putOnRails(world: TrafficWorld, vehicle: Vehicle) {
   vehicle.railSpeed = vehicle.speed
   vehicle.railStamp = world.railClock
   if (vehicle.pusher) world.physics.hidePusher(vehicle.pusher)
+  // Its stand-in is drawn `RAIL.drawnBehind` behind it, already moving at its speed (Traffic.tsx'
+  // `writeRails`): it goes on ahead by that much, so the stand-in takes over where the detailed
+  // model was. Along its own lane only. (Started still where it was, it stopped for that moment.)
+  const ahead = vehicle.speed * RAIL.drawnBehind
+  const lane = world.roadLanes[vehicle.lane]
+  if (lane && ahead > 0.05 && vehicle.along + ahead < lane.length) {
+    vehicle.along += ahead
+    vehicle.x += lane.forwardX * ahead
+    vehicle.z += lane.forwardZ * ahead
+  }
+}
+
+/**
+ * Off its rails, a vehicle steps back to about where its stand-in was drawn (`RAIL.drawnBehind`, less
+ * half a step, behind its last step: Traffic.tsx' `writeRails`), so the detailed model takes over
+ * where the stand-in was and not a metre or two on. Along its own lane only, never back past its start.
+ */
+function stepBackToDrawn(world: TrafficWorld, vehicle: Vehicle) {
+  const back = (vehicle.railSpeed ?? vehicle.speed) * (RAIL.drawnBehind - RAIL.every / 2)
+  if (!(back > 0.05) || vehicle.along <= back) return
+  const lane = world.roadLanes[vehicle.lane]
+  vehicle.along -= back
+  vehicle.x -= lane.forwardX * back
+  vehicle.z -= lane.forwardZ * back
 }
 
 /** Chooses who drives properly: the nearest `cap`, and whoever must (see `RAIL`). */
@@ -3280,13 +3308,27 @@ function chooseModes(world: TrafficWorld, active: Vehicle[], at: { x: number; z:
       continue
     }
     const distance = away[order[k]]
-    const proper = needsDriving(vehicle) || distance < RAIL.always || (full < cap && distance < (vehicle.rail ? RAIL.fullWithin : RAIL.fullUntil))
+    // Still fading in where it was put out in view (`NEAR.fade`), it stays a stand-in: the near model has no fade.
+    const fading = vehicle.fadeFrom !== undefined && world.railClock - vehicle.fadeFrom < NEAR.fade
+    const must = needsDriving(vehicle)
+    // Each way, a vehicle goes over a little further out than it comes back (`always`, `alwaysUntil`;
+    // `fullWithin`, `fullUntil`), and not again for `settle` seconds unless it must: at 40 m with no
+    // margin, 45 vehicles in 10 s went back and forth on Hosur Road, each time changing model and place.
+    let proper = must || (!fading && (distance < (vehicle.rail ? RAIL.always : RAIL.alwaysUntil) || (full < cap && distance < (vehicle.rail ? RAIL.fullWithin : RAIL.fullUntil))))
+    if (!must && proper === vehicle.rail && world.railClock - (vehicle.modeAt ?? -Infinity) < RAIL.settle) proper = !vehicle.rail
     if (proper) {
       full++
-      if (vehicle.rail) driveProperly(vehicle)
+      if (vehicle.rail) {
+        driveProperly(vehicle)
+        stepBackToDrawn(world, vehicle)
+        vehicle.modeAt = world.railClock
+      }
     } else {
       rail++
-      if (!vehicle.rail) putOnRails(world, vehicle)
+      if (!vehicle.rail) {
+        putOnRails(world, vehicle)
+        vehicle.modeAt = world.railClock
+      }
     }
   }
   world.counts.full = full
@@ -3400,7 +3442,8 @@ function stepRail(world: TrafficWorld, vehicle: Vehicle, others: Vehicle[], at: 
  * - From then on, a vehicle the camera can't see that is past `reach`, or `behind` metres back from
  *   where the camera looks, is taken away and put back out ahead of the player, `from` to `reach`
  *   metres off and where the camera can't see either: round a corner, behind buildings, to the side
- *   (`hiddenFromView`). At most `most` a tenth of a second. Nothing appears or vanishes in view. One
+ *   (`hiddenFromView`), or far up the road it looks along, fading in (`inView`, `findPlaceNear`).
+ *   At most `most` a tenth of a second. Nothing appears in view at once, or vanishes in view. One
  *   found in sight isn't looked at again for `lookAgain` seconds.
  * - `own`: within this many metres of the player, a lane's share at the start is two and a half times
  *   as much: they start among traffic on their own street, whatever busier roads are near. Put back out
@@ -3408,7 +3451,7 @@ function stepRail(world: TrafficWorld, vehicle: Vehicle, others: Vehicle[], at: 
  * - `spacing`: metres between the places looked at along a lane. `queueGap`, `queueMost`: the space
  *   between vehicles in a queue at the lights, and how many in each file.
  */
-export const NEAR = { from: 40, reach: 150, behind: 90, near: 45, spacing: 6, jump: 40, signals: 3, signalReach: 220, queueGap: 1.6, queueMost: 6, most: 6, attempts: 70, own: 35, ownBeside: 12, seedNear: 65, lookAgain: 0.5 }
+export const NEAR = { from: 40, reach: 150, behind: 90, near: 45, spacing: 6, jump: 40, signals: 3, signalReach: 220, queueGap: 1.6, queueMost: 6, most: 6, attempts: 70, own: 35, ownBeside: 12, seedNear: 65, lookAgain: 0.5, inView: 125, inViewBeside: 12, inViewBoost: 5, inViewShare: 0.35, fade: 0.9 }
 
 /** How far a lane's share of traffic falls with distance from the player: 1 close by, a half at `NEAR.near`. */
 const nearShare = (distance: number, half: number = NEAR.near) => 1 / (1 + (distance / half) ** 2)
@@ -3583,14 +3626,24 @@ function sizeLaneSeen(count: number) {
  * A place for a vehicle coming back on the road: ahead of the player or to the side, `NEAR.from` to
  * `NEAR.reach` metres off, out of the camera's sight, with room. Of `NEAR.attempts` tries the best by
  * the street's share and nearness (and a little luck), heading towards the player for preference.
+ *
+ * Or in sight, far up the road the camera looks along (`NEAR.inView` metres off or more, within
+ * `NEAR.inViewBeside` of its line of sight): on a long straight road nothing out of sight is ahead,
+ * and it emptied in front of the player. Such a place is `seen`, and the vehicle fades in there
+ * (`NEAR.fade`; Traffic.tsx dithers it in) rather than appearing. They're looked for for a share
+ * `inViewShare` of the vehicles put back out, and preferred `inViewBoost` times over then, as far off
+ * their nearness alone would never pick them.
  */
-function findPlaceNear(world: TrafficWorld, vehicle: Vehicle, active: Vehicle[], at: { x: number; z: number }): { lane: number; along: number } | null {
+function findPlaceNear(world: TrafficWorld, vehicle: Vehicle, active: Vehicle[], at: { x: number; z: number }): { lane: number; along: number; seen: boolean } | null {
   const { roadLanes, random } = world
   const lanes = lanesWithin(roadLanes, at.x, at.z, NEAR.reach)
   if (lanes.length === 0) return null
   const jam = world.jam
-  let best: { lane: number; along: number } | null = null
+  let best: { lane: number; along: number; seen: boolean } | null = null
   let bestScore = 0
+  const view = world.view
+  // Only so many come back far up the road in view (`inViewShare`): the rest keep the near band full.
+  const mayShow = random() < NEAR.inViewShare
   for (let attempt = 0; attempt < NEAR.attempts; attempt++) {
     const index = lanes[Math.floor(random() * lanes.length)]
     const lane = roadLanes[index]
@@ -3610,10 +3663,15 @@ function findPlaceNear(world: TrafficWorld, vehicle: Vehicle, active: Vehicle[],
     const toZ = at.z - lane.startZ
     const past = toX * lane.forwardX + toZ * lane.forwardZ
     const own = past > 0 && past < lane.length && Math.abs(toX * lane.forwardZ - toZ * lane.forwardX) < NEAR.ownBeside
-    const score = (inJam ? 1 : streetShare(lane)) * nearShare(distance) * (towards ? 1 : 0.5) * (ahead ? 1 : 0.5) * (own ? 2.5 : 1) * (0.4 + random())
-    if (score <= bestScore) continue
-    if (!hiddenFromView(world, x, z) || !roomAt(vehicle, active, x, z, 1.5)) continue
-    best = { lane: index, along }
+    // Far up the road ahead, along the camera's line of sight: allowed in view, to fade in.
+    const sightX = x - view.x
+    const sightZ = z - view.z
+    const upRoad = mayShow && distance >= NEAR.inView && sightX * view.dirX + sightZ * view.dirZ > 0 && Math.abs(sightX * view.dirZ - sightZ * view.dirX) < NEAR.inViewBeside
+    const score = (inJam ? 1 : streetShare(lane)) * nearShare(distance) * (towards ? 1 : 0.5) * (ahead ? 1 : 0.5) * (own ? 2.5 : 1) * (upRoad ? NEAR.inViewBoost : 1) * (0.4 + random())
+    if (score <= bestScore || !roomAt(vehicle, active, x, z, 1.5)) continue
+    const hidden = hiddenFromView(world, x, z)
+    if (!hidden && !upRoad) continue
+    best = { lane: index, along, seen: !hidden }
     bestScore = score
   }
   return best
@@ -3818,14 +3876,14 @@ export function stepTraffic(
       spawnsLeft--
       // In bunches, as traffic comes: the next few appear close behind the last one put out, on its lane, where that's out of sight too.
       const bunch = world.bunch
-      let place: { lane: number; along: number } | null = null
+      let place: { lane: number; along: number; seen: boolean } | null = null
       if (bunch.left > 0 && bunch.lane >= 0 && laneTakes(vehicle, roadLanes[bunch.lane])) {
         bunch.left--
         const along = bunch.along - vehicle.halfLength - bunch.halfLength - (vehicle.nimble ? BUNCH.gapNimble : BUNCH.gap) * (0.6 + random())
         const lane = roadLanes[bunch.lane]
         const x = lane.startX + lane.forwardX * along
         const z = lane.startZ + lane.forwardZ * along
-        if (along > 0.5 && Math.hypot(x - at.x, z - at.z) > NEAR.from && hiddenFromView(world, x, z) && roomAt(vehicle, activeVehicles, x, z, 0.5)) place = { lane: bunch.lane, along }
+        if (along > 0.5 && Math.hypot(x - at.x, z - at.z) > NEAR.from && hiddenFromView(world, x, z) && roomAt(vehicle, activeVehicles, x, z, 0.5)) place = { lane: bunch.lane, along, seen: false }
       }
       const leads = place === null
       place ??= findPlaceNear(world, vehicle, activeVehicles, at)
@@ -3835,6 +3893,8 @@ export function stepTraffic(
         continue
       }
       putOnLane(world, vehicle, place.lane, place.along, vehicle.cruiseSpeed)
+      // Put out where the camera sees it: it fades in from now.
+      vehicle.fadeFrom = place.seen ? world.railClock : undefined
       if (leads) bunch.left = random() < BUNCH.chance ? 1 + Math.floor(random() * BUNCH.most) : 0
       bunch.lane = place.lane
       bunch.along = place.along

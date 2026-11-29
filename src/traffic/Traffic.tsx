@@ -41,6 +41,8 @@ import {
   hearHorn,
   stepTraffic,
   needsSeeding,
+  NEAR,
+  RAIL,
   setDensity,
   type Pedestrian,
   type TrafficWorld,
@@ -206,6 +208,8 @@ type Moving = {
   rail?: boolean
   railSpeed?: number
   railStamp?: number
+  /** Put out where the camera could see it, at this time on the `railClock`: it's dithered in over `NEAR.fade` seconds (`RAILS_SEEN_THROUGH`). */
+  fadeFrom?: number
   /**
    * Driving properly but far off (trafficLogic.ts' `FAR_FULL`), it's stepped every other frame: `owed`
    * is the time not yet stepped, and it's drawn carried on by its `speed` for that long, so it moves
@@ -352,8 +356,10 @@ const railClock = { value: 0 }
 /** Each rail copy's last three steps, newest first: when, and where each put it. */
 type RailMemory = { stamps: Float32Array; xs: Float32Array; zs: Float32Array }
 
-/** Rail copies are drawn this far in the past, in seconds: longer than the most time between two steps (a tenth of a second, a frame or two late). */
-const RAIL_DELAY = 0.16
+/** Rail copies are drawn this far in the past, in seconds: longer than the most time between two steps (a tenth of a second, a frame late at 30 a second). */
+const RAIL_DELAY = RAIL.drawnBehind
+/** The time between two steps on rails, in seconds: a fresh path is made up of steps this far apart. */
+const RAIL_STEP = RAIL.every
 /** A copy that moved further than this in one step was put somewhere new (back on the road, or a jump): its path starts again there, in metres. */
 const RAIL_JUMP = 8
 
@@ -364,7 +370,7 @@ const RAIL_JUMP = 8
  * the way back to the two before in its own frame (`aRailPath`) and when the three were (`aRailTime`):
  * the shader draws it along that path, `RAIL_DELAY` behind.
  */
-function writeRails(instances: THREE.InstancedMesh, items: Moving[], rails: RailMemory, path: THREE.InstancedBufferAttribute, times: THREE.InstancedBufferAttribute, signal: THREE.InstancedBufferAttribute | null) {
+function writeRails(instances: THREE.InstancedMesh, items: Moving[], rails: RailMemory, path: THREE.InstancedBufferAttribute, times: THREE.InstancedBufferAttribute, fade: THREE.InstancedBufferAttribute, signal: THREE.InstancedBufferAttribute | null) {
   let changed = false
   const { stamps, xs, zs } = rails
   for (let index = 0; index < items.length; index++) {
@@ -374,13 +380,15 @@ function writeRails(instances: THREE.InstancedMesh, items: Moving[], rails: Rail
     const at = index * 3
     if (stamps[at] === stamp) continue
     changed = true
-    // The path moves up a step: the newest becomes the one before, and so on. Newly shown, or moved
-    // somewhere new, it starts again where it is, as if it had stood there.
+    // The path moves up a step: the newest becomes the one before, and so on. Newly shown (back on
+    // its rails, or put out), or moved somewhere new, it starts again as a path it has been coming
+    // along at its speed, a step apart: it carries on moving from the first frame, not standing a moment.
     const fresh = !shown || stamps[at] < 0 || Math.hypot(xs[at] - item.x, zs[at] - item.z) > RAIL_JUMP
+    const pace = item.railSpeed ?? item.speed ?? 0
     for (const k of [2, 1]) {
-      stamps[at + k] = fresh ? stamp - k * RAIL_DELAY : stamps[at + k - 1]
-      xs[at + k] = fresh ? item.x : xs[at + k - 1]
-      zs[at + k] = fresh ? item.z : zs[at + k - 1]
+      stamps[at + k] = fresh ? stamp - k * RAIL_STEP : stamps[at + k - 1]
+      xs[at + k] = fresh ? item.x - Math.sin(item.heading) * pace * k * RAIL_STEP : xs[at + k - 1]
+      zs[at + k] = fresh ? item.z - Math.cos(item.heading) * pace * k * RAIL_STEP : zs[at + k - 1]
     }
     stamps[at] = stamp
     xs[at] = item.x
@@ -402,12 +410,14 @@ function writeRails(instances: THREE.InstancedMesh, items: Moving[], rails: Rail
     instances.setMatrixAt(index, transform.matrix)
     path.setXYZW(index, oneX, oneZ, twoX, twoZ)
     times.setXYZ(index, stamp, stamps[at + 1], stamps[at + 2])
+    fade.setX(index, item.fadeFrom ?? -1)
     if (signal) signal.setXYZ(index, item.braking ? 1 : 0, 0, 0)
   }
   if (!changed) return
   instances.instanceMatrix.needsUpdate = true
   path.needsUpdate = true
   times.needsUpdate = true
+  fade.needsUpdate = true
   if (signal) signal.needsUpdate = true
 }
 
@@ -501,16 +511,19 @@ function MovingInstances({
     const times = new THREE.InstancedBufferAttribute(new Float32Array(items.length * 3), 3)
     path.setUsage(THREE.DynamicDrawUsage)
     times.setUsage(THREE.DynamicDrawUsage)
+    const fade = new THREE.InstancedBufferAttribute(new Float32Array(items.length).fill(-1), 1)
+    fade.setUsage(THREE.DynamicDrawUsage)
     geometry.setAttribute('aRailPath', path)
     geometry.setAttribute('aRailTime', times)
+    geometry.setAttribute('aRailFade', fade)
     const memory: RailMemory = { stamps: new Float32Array(items.length * 3).fill(-2), xs: new Float32Array(items.length * 3), zs: new Float32Array(items.length * 3) }
-    return { path, times, memory }
+    return { path, times, fade, memory }
   }, [rails, items.length, geometry])
 
   useFrame(({ clock }) => {
     if (!mesh.current) return
     if (rail) {
-      writeRails(mesh.current, items, rail.memory, rail.path, rail.times, signal)
+      writeRails(mesh.current, items, rail.memory, rail.path, rail.times, rail.fade, signal)
       if (material.current) updateReflection(material.current)
       return
     }
@@ -994,7 +1007,7 @@ const RAILS_SEEN_THROUGH = seeThrough((shader) => {
   addWindowGlass(shader)
   shader.uniforms.uRailClock = railClock
   shader.vertexShader = shader.vertexShader
-    .replace('void main() {', 'attribute vec4 aRailPath;\nattribute vec3 aRailTime;\nuniform float uRailClock;\nvoid main() {')
+    .replace('void main() {', 'attribute vec4 aRailPath;\nattribute vec3 aRailTime;\nattribute float aRailFade;\nuniform float uRailClock;\nvarying float vRailKept;\nvoid main() {')
     .replace(
       '#include <begin_vertex>',
       `#include <begin_vertex>
@@ -1004,7 +1017,17 @@ const RAILS_SEEN_THROUGH = seeThrough((shader) => {
     if (drawnAt >= aRailTime.y) back = aRailPath.xy * (1.0 - clamp((drawnAt - aRailTime.y) / max(aRailTime.x - aRailTime.y, 0.001), 0.0, 1.0));
     else back = mix(aRailPath.zw, aRailPath.xy, clamp((drawnAt - aRailTime.z) / max(aRailTime.y - aRailTime.z, 0.001), 0.0, 1.0));
     transformed.xz += back;
+    // Put out in the camera's sight: whole after NEAR.fade seconds (-1: always whole).
+    vRailKept = aRailFade < 0.0 ? 1.0 : clamp((uRailClock - aRailFade) / ${NEAR.fade.toFixed(2)}, 0.0, 1.0);
   }`,
+    )
+  // Faded in by dithering, as the camera's see-through is (camera/seeThrough.ts), in a pattern of its own so the two don't line up.
+  shader.fragmentShader = shader.fragmentShader
+    .replace('void main() {', 'varying float vRailKept;\nvoid main() {')
+    .replace(
+      '#include <clipping_planes_fragment>',
+      `#include <clipping_planes_fragment>
+  if (vRailKept < 1.0 && vRailKept < fract(52.9829189 * fract(dot(gl_FragCoord.xy + vec2(17.0, 31.0), vec2(0.00583715, 0.06711056))))) discard;`,
     )
 })
 const SEEN_THROUGH = seeThrough()
