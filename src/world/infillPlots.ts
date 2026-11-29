@@ -1,4 +1,5 @@
 import { addFootprint, addPost, isNearBuilding, type CollisionWorld } from './collision'
+import { replaySolids, type Solid } from './planBake'
 import type { BuildingFeature, LineFeature, PolygonFeature } from './mapData'
 import { isClearOfRoads, type RoadIndex, type RoadPiece } from './props'
 import type { ConstructionSite } from './sitePlacement'
@@ -41,6 +42,8 @@ export type Infill = {
   shrines: PlaceOfWorship[]
   /** Pocket parks on residential streets: added to the map's parks, so they get a lawn, trees, benches, a fence and a place on the map. */
   parks: PolygonFeature[]
+  /** What it made solid, in order: added again to the collision world from a planned result (planBake.ts). */
+  solids: Solid[]
 }
 
 type PlotRule = {
@@ -148,11 +151,20 @@ export function fillEmptyPlots(
 ): Infill {
   const done = filled.get(buildings)
   if (done) {
-    // Their footprints go into this build's collision world too.
-    for (const building of done.buildings) addFootprint(collisions, building.geometry.coordinates[0].slice(0, -1).map((p) => { const [x, , z] = lonLatToWorld(p); return [x, z] as GroundPoint }))
+    // What it made solid goes into this build's collision world too (all of it: buildings, sites, hoardings, cars).
+    replaySolids(collisions, done.solids)
     return done
   }
-  const infill: Infill = { buildings: [], sites: [], parkedCars: [], hoardings: [], pumps: [], shrines: [], parks: [] }
+  const infill: Infill = { buildings: [], sites: [], parkedCars: [], hoardings: [], pumps: [], shrines: [], parks: [], solids: [] }
+  // Each solid thing it places, kept in order as well as added (planBake.ts replays them).
+  const footprint = (corners: GroundPoint[]) => {
+    infill.solids.push(['footprint', corners])
+    addFootprint(collisions, corners)
+  }
+  const post = (x: number, z: number, radius: number) => {
+    infill.solids.push(['post', x, z, radius])
+    addPost(collisions, x, z, radius)
+  }
   filled.set(buildings, infill)
 
   const out = new OutlineGrid()
@@ -287,7 +299,7 @@ export function fillEmptyPlots(
           if (random() < HOARDING_SHARE) {
             const [x, z] = at(s + width / 2, front + 1)
             infill.hoardings.push({ x, z, rotation, width: Math.min(width - 1, 7), poster: Math.floor(random() * 8) })
-            addPost(collisions, x, z, 0.4)
+            post(x, z, 0.4)
             forget()
             s += width + 1
             continue
@@ -315,7 +327,7 @@ export function fillEmptyPlots(
         if (preset.name === 'residential' && random() < SITE_SHARE) {
           infill.sites.push({ x: middle[0], z: middle[1], rotation, width, depth, floors: 2 + Math.floor(random() * 2), seed: Math.floor(random() * 1e6) })
           const corners = [at(s, front), at(s + width, front), at(s + width, front + depth), at(s, front + depth)]
-          addFootprint(collisions, corners)
+          footprint(corners)
           forget()
           s += width + rule.gap[1]
           continue
@@ -334,14 +346,14 @@ export function fillEmptyPlots(
         }
         buildings.push(building)
         infill.buildings.push(building)
-        addFootprint(collisions, corners)
+        footprint(corners)
         forget()
 
         // A car in the yard, beside the gate, parallel to the wall.
         if (kind === 'house' && fit.setback >= 1.8 && random() < CAR_SHARE) {
           const [x, z] = at(s + width * 0.72, front - fit.setback / 2)
           infill.parkedCars.push({ x, z, rotation: Math.atan2(along[0], along[1]) + (random() < 0.5 ? 0 : Math.PI), variation: random(), car: true })
-          addPost(collisions, x, z, 1.1)
+          post(x, z, 1.1)
           forget()
         }
         s += width + rule.gap[0] + random() * (rule.gap[1] - rule.gap[0])

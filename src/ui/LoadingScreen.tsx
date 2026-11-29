@@ -62,13 +62,14 @@ function Bar({ share, busy = false }: { share: number; busy?: boolean }) {
 /**
  * The loading screen stays whole after the ride has started until the game is running smoothly
  * behind it: the average over the last second is at least `fps` frames a second with no frame
- * longer than `hitch` ms in it. Never less than `least` ms, and never more than `longest`: two
- * seconds after the scene is ready it lifts whatever the frame rate (on a laptop saving its
+ * longer than `hitch` ms in it. Never less than `least` ms, and never more than `longest`: half a
+ * second after the scene is ready it lifts whatever the frame rate (it was two seconds: for the
+ * load's 8; a laptop on battery, held to 30 frames a second, waited the whole of them every time) (on a laptop saving its
  * battery, where the browser holds everything to 30 frames a second, it waited its full five).
  * It also waits for the automatic resolution to settle. `fps` is 55: about a second at 55 frames a second or better, as a 60 Hz screen at its best gives 59 or 60.
  * The rider's controls are held until it goes (`useLaunch`'s `covered`), so nobody rides blind.
  */
-const SETTLE = { fps: 55, hitch: 50, least: 1000, longest: 2000 }
+const SETTLE = { fps: 55, hitch: 50, least: 500, longest: 500 }
 
 export function LoadingScreen({ onGone }: { onGone: () => void }) {
   const loading = useGameStore((state) => state.loading)
@@ -111,14 +112,14 @@ export function LoadingScreen({ onGone }: { onGone: () => void }) {
   const warmed = useLaunch((state) => state.warmed)
   const allBuilt = partsBuilt && (!nearWaiting || nearGivenUp) && warmed
 
-  // Everything is on screen. A few frames more let the first pictures be drawn
-  // (which is when the GPU prepares each material), then the ride starts.
+  // Everything is on screen. Two frames more let the first pictures be drawn (which is when the GPU
+  // prepares each material), then the ride starts. (It was four: Prewarm has drawn everything once already.)
   useEffect(() => {
     if (!allBuilt || started) return
     let frames = 0
     let id = requestAnimationFrame(function wait() {
       frames++
-      if (frames < 4) id = requestAnimationFrame(wait)
+      if (frames < 2) id = requestAnimationFrame(wait)
       else {
         markLoad('ride starts')
         startGame()

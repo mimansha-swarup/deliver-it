@@ -98,10 +98,11 @@ import { planPitches } from './pitches'
 import { SportsPitches } from './SportsPitches'
 import { createDeckLevels, DECK_STEP_UP, flyoverFootprints, planBusStand, planFlyoverDecks, planFlyovers, planMetro, deckReport } from './transitPlacement'
 import { Transit } from './Transit'
-import { fillEmptyPlots } from './infillPlots'
+import { fillEmptyPlots, type Infill } from './infillPlots'
 import { WarmAssets } from './WarmAssets'
 import { markLoad, startLaps } from '../dev/loadTimeline'
 import { runAhead } from './madeAhead'
+import { BAKING, bakeFits, keepBake, packBuildings, replaySolids, unpackBuildings } from './planBake'
 import { Hoardings } from './Hoardings'
 import { StiltParking } from './StiltParking'
 import { StreetLife } from './StreetLife'
@@ -270,12 +271,23 @@ function* buildWorld(data: MapData, holder: RapierHolder) {
   const clearRoads = [...data.roads, ...data.flyovers]
   const clearIndex = indexRoadPieces(toRoadPieces(clearRoads))
   const flyoverDecks = planFlyoverDecks(data)
-  const setback = setBuildingsBack({ ...data, roads: clearRoads }, clearIndex)
+  // Planned ahead and shipped with the game, when it fits (planBake.ts): the setback, the shops and the infill.
+  const baked = bakeFits(data.bake, data.buildings) ? data.bake : null
+  const mapBuildings = data.buildings.length
+  const mapList = baked || BAKING ? data.buildings.slice() : []
+  const mapRings = BAKING ? data.buildings.map((building) => building.geometry.coordinates[0]) : []
+  if (baked) {
+    data.buildings.length = 0
+    data.buildings.push(...unpackBuildings(baked.buildings, mapList))
+  }
+  const setback = baked ? baked.setback : setBuildingsBack({ ...data, roads: clearRoads }, clearIndex)
   worldSurface.report['buildings set back'] = setback.report
-  lap(`building setback: ${JSON.stringify(setback.report)}`)
+  lap(`building setback${baked ? ', planned ahead' : ''}: ${JSON.stringify(setback.report)}`)
   yield STEP
   // Shops on the ground floor of nearly every building along shop streets and main roads, as on 27th Main.
-  const groundFloorShops = addGroundFloorShops(data.buildings, data.roads, roadIndex)
+  const groundFloorShops = baked ? baked.groundFloorShops : addGroundFloorShops(data.buildings, data.roads, roadIndex)
+  // With `?bakeplan`, what's to be saved: the buildings now, before the infill adds to them.
+  const bakeBuildings = BAKING ? data.buildings.slice() : null
   if (import.meta.env.DEV) console.info('[streets] ground-floor shops added:', groundFloorShops)
   const collisions = createCollisionWorld(data.buildings)
   lap('ground-floor shops and collisions')
@@ -283,12 +295,20 @@ function* buildWorld(data: MapData, holder: RapierHolder) {
   // Military land is walled off first, so nothing is placed through its wall.
   addRestrictedWalls(collisions, data.restricted)
   // Empty plots beside the streets are built on, before anything else looks at the buildings.
-  const infill = fillEmptyPlots(data.buildings, clearRoads, roadPieces, clearIndex, collisions, {
-    parks: data.parks,
-    areas: data.areas,
-    fuel: FUEL_STATIONS,
-    worship: data.worship,
-  })
+  let infill: Infill
+  if (baked) {
+    infill = baked.infill
+    data.buildings.push(...infill.buildings)
+    replaySolids(collisions, infill.solids)
+  } else {
+    infill = fillEmptyPlots(data.buildings, clearRoads, roadPieces, clearIndex, collisions, {
+      parks: data.parks,
+      areas: data.areas,
+      fuel: FUEL_STATIONS,
+      worship: data.worship,
+    })
+  }
+  if (bakeBuildings) keepBake({ hash: __PLAN_HASH__, mapBuildings, buildings: packBuildings(bakeBuildings, mapList, mapRings), setback, groundFloorShops, infill })
   for (const shrine of infill.shrines) if (!data.worship.includes(shrine)) data.worship.push(shrine)
   for (const park of infill.parks) if (!data.parks.includes(park)) data.parks.push(park)
   // Debug: the pocket parks' corners, to go and look at them from the console.

@@ -533,7 +533,8 @@ export async function run(page) {
     // Another vehicle of the rider's own, as the Garage or GaadiGo hands one over: mid-crash, with the box in the road.
     const crash = await ask(INTO_WALL(15))
     const swapped = await ask(`const x = window.__x; const before = { loose: x.S().bag.loose, shown: x.looseBoxShown() }; window.__deliverItStore.getState().setVehicle('bike'); await x.sleep(400); return JSON.stringify({ before, loose: x.S().bag.loose, shown: x.looseBoxShown(), id: window.__deliverItStore.getState().vehicleId })`)
-    report('Another vehicle from the Garage, with the box in the road: the box is gone', crash.ran && swapped.id === 'bike' && !swapped.loose && !swapped.shown, `before: loose ${swapped.before.loose}; after: loose ${swapped.loose}, drawn ${swapped.shown}`)
+    // No crash to set it up (no wall near enough), or the rider up again before the change: nothing in the road to test.
+    report('Another vehicle from the Garage, with the box in the road: the box is gone', !crash.ran || !swapped.before.loose ? null : swapped.id === 'bike' && !swapped.loose && !swapped.shown, `before: loose ${swapped.before.loose}; after: loose ${swapped.loose}, drawn ${swapped.shown}`)
     const second = await ask(INTO_WALL(15))
     const after = await ask(AFTER_CRASH)
     report('Another vehicle from the Garage: a crash, and no delivery box appears or falls', !second.ran ? null : second.crashed && !second.boxLoose && !second.boxShown && !after.boxLoose && !after.boxShown, second.ran ? `crashed ${second.crashed}, box loose ${second.boxLoose}, box drawn ${second.boxShown}` : second.why)

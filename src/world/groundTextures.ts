@@ -10,7 +10,10 @@ import { DECAL_COLUMNS, DECAL_ROWS } from './streetEdgeConfig'
 
 /** One repeat of the paver picture covers this much footpath, in metres: 4 pavers across, 8 rows down. */
 export const PAVER_TILE = 0.96
-const SIZE = 1024
+/** The pavers' pictures are this many pixels square: 512 (it was 1024, and reading the two back was a third of a second of the load); about 530 pixels to a metre of footpath. */
+const SIZE = 512
+/** Pixel sizes below were set for 1024 pixels: this scales them. */
+const PX = SIZE / 1024
 
 /**
  * An I-shaped paver ("dog bone"), in units of its length: full height at the
@@ -29,7 +32,7 @@ const ROWS = 8
 /** Pixels per paver length. */
 const UNIT = SIZE / ACROSS
 /** The sand-filled joint between pavers, in pixels. */
-const JOINT = 5
+const JOINT = 5 * PX
 
 /** Calls `draw` with the outline of every paver touching the picture, and that paver's number in the repeat. */
 function forEachPaver(draw: (outline: [number, number][], id: number) => void) {
@@ -103,12 +106,12 @@ function drawPaverHeight(): HTMLCanvasElement {
   if (!context) return canvas
   context.fillStyle = '#000'
   context.fillRect(0, 0, SIZE, SIZE)
-  context.filter = 'blur(2px)'
+  context.filter = `blur(${2 * PX}px)`
   forEachPaver((outline) => {
     tracePath(context, outline)
     context.fillStyle = '#fff'
     context.fill()
-    context.lineWidth = JOINT + 2
+    context.lineWidth = JOINT + 2 * PX
     context.strokeStyle = '#000'
     context.stroke()
   })
@@ -165,7 +168,7 @@ function toTexture(canvas: HTMLCanvasElement, colour: boolean): THREE.CanvasText
  */
 let paverPictures: { colour: HTMLCanvasElement; normals: HTMLCanvasElement } | null = null
 function getPaverPictures() {
-  paverPictures ??= { colour: drawPaverColour(), normals: heightToNormals(drawPaverHeight(), 6) }
+  paverPictures ??= { colour: drawPaverColour(), normals: heightToNormals(drawPaverHeight(), 6 * PX) }
   return paverPictures
 }
 
@@ -186,7 +189,8 @@ export function createPaverTextures(): { map: THREE.CanvasTexture; normalMap: TH
 // ---------------------------------------------------------------------------
 // The asphalt's marks: oil stains, a crack, a manhole and a newer patch (see createDecalAtlas).
 
-const CELL = SIZE / 2
+/** The asphalt marks' atlas keeps its own size: each mark is drawn in a cell this many pixels square. */
+const CELL = 1024 / 2
 
 function blobPath(context: CanvasRenderingContext2D, cx: number, cy: number, radius: number, random: () => number, roughness: number) {
   const points = 28

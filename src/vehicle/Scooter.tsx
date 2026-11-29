@@ -35,7 +35,7 @@ import { liveSeat } from './riderSeat'
 import { createBuiltVehicle, disposeBuilt, isModelled, setFleetModels } from './vehicleBodies'
 import { liveVehicle, VEHICLES } from './vehicleCatalog'
 import { borrow } from '../game/borrow'
-import { HOLD_INPUT, scooterLevel, stepScooter, type ScooterState } from './ScooterController'
+import { HOLD_INPUT, putBoxBack, scooterLevel, stepScooter, type ScooterState } from './ScooterController'
 import { UP_ON_DECK } from '../world/transitPlacement'
 import { useDriveInput } from './useDriveInput'
 import { NitroFlame } from './NitroFlame'
@@ -328,6 +328,8 @@ export function Scooter({
   const paintId = useGameStore((state) => state.paintId)
   // The vehicle in use (vehicleCatalog.ts): the scooter's own rig, or another body in its place.
   const spec = VEHICLES[useGameStore((state) => state.vehicleId)] ?? VEHICLES.scooter
+  // Another vehicle of the rider's own (the Garage, GaadiGo, a recovery), even mid-crash: the box is back on its rack, none left in the road.
+  useEffect(() => putBoxBack(scooterState.current), [spec.id, scooterState])
   const paint = spec.paint ?? findColour(PAINTS, paintId).color
   // Every vehicle is built in pieces (vehicleBodies.ts): its wheels spin, the front ones steer, the
   // bars turn about the column, and a bicycle's cranks go round.

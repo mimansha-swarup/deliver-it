@@ -544,6 +544,11 @@ function stepLooseBag(state: ScooterState, collisions: CollisionWorld, surface: 
 }
 
 /** Whether the rider is off the vehicle by choice: stepping off it, or walking about. */
+/** The delivery box back on its rack: a change of vehicle (the Garage, a rental, a borrowed one) leaves none lying in the road. */
+export function putBoxBack(state: ScooterState) {
+  state.bag.loose = false
+}
+
 export function isAfoot(state: ScooterState): boolean {
   return state.rider.phase === 'afoot' || state.rider.phase === 'dismounting'
 }

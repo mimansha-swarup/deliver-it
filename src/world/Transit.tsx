@@ -374,6 +374,10 @@ function pipeAlong(length: number, x: number, y: number) {
 }
 
 /** A flyover's deck in sloped pieces: a concrete body, the asphalt on top, crash barriers each side. */
+const deckPlacement = new THREE.Matrix4()
+const deckTurn = new THREE.Matrix4()
+const deckTip = new THREE.Matrix4()
+
 function createDeckGeometry(deck: Flyover) {
   const parts: THREE.BufferGeometry[] = []
   const { points } = deck.path
@@ -388,7 +392,9 @@ function createDeckGeometry(deck: Flyover) {
     const length = Math.hypot(flat, by - ay) + 0.4
     const pitch = Math.atan2(by - ay, flat)
     const yaw = Math.atan2(bx - ax, bz - az)
-    const place = (geometry: THREE.BufferGeometry) => parts.push(geometry.rotateX(-pitch).rotateY(yaw).translate((ax + bx) / 2, (ay + by) / 2, (az + bz) / 2))
+    // Tipped to the slope, turned along the road and set at the stretch's middle: one matrix, applied once to each part.
+    const along = deckPlacement.makeTranslation((ax + bx) / 2, (ay + by) / 2, (az + bz) / 2).multiply(deckTurn.makeRotationY(yaw)).multiply(deckTip.makeRotationX(-pitch))
+    const place = (geometry: THREE.BufferGeometry) => parts.push(geometry.applyMatrix4(along))
     place(box([deck.width, 0.5, length], [0, -0.3, 0], CONCRETE))
     // Underneath, where it can be ridden under: a darker soffit, girders along it, a cross beam at
     // each joint and a drainpipe along the outer girder, so it doesn't read as one flat slab.

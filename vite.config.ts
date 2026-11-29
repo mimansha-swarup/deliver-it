@@ -1,7 +1,8 @@
 import react from '@vitejs/plugin-react'
 import wasmModule from 'vite-plugin-wasm'
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { defineConfig, type PluginOption } from 'vite'
 
@@ -20,7 +21,8 @@ function packMapData(): PluginOption {
     },
     closeBundle() {
       const folder = join(outDir, 'data')
-      for (const name of readdirSync(folder).filter((file) => file.endsWith('.geojson'))) {
+      // The map's files, and the planned city made from them (src/world/planBake.ts).
+      for (const name of readdirSync(folder).filter((file) => file.endsWith('.geojson') || file.endsWith('.json'))) {
         writeFileSync(join(folder, `${name}.gz`), gzipSync(readFileSync(join(folder, name)), { level: 9 }))
       }
     },
@@ -58,12 +60,41 @@ function preloadFirstFiles(): PluginOption {
           ...['hsr-compact', 'hsr-extra-buildings', 'hsr-extra-worship', 'hsr-barriers', 'hsr-transit'].map((name) =>
             link({ rel: 'preload', as: 'fetch', href: `/data/${name}.geojson.gz`, crossorigin: true }),
           ),
+          // The planned city (src/world/planBake.ts), when there is one.
+          ...(existsSync('public/data/hsr-plan.json') ? [link({ rel: 'preload', as: 'fetch', href: '/data/hsr-plan.json.gz', crossorigin: true })] : []),
           ...(rapier ? [link({ rel: 'modulepreload', href: `/${rapier}`, crossorigin: true, fetchpriority: 'low' })] : []),
           ...(wasm ? [link({ rel: 'preload', as: 'fetch', type: 'application/wasm', href: `/${wasm}`, crossorigin: true, fetchpriority: 'low' })] : []),
         ]
       },
     },
   }
+}
+
+/**
+ * A fingerprint of everything the first steps of planning the city read (src/world/planBake.ts): the
+ * source files they're written in, and every file those import, and the map's files. The planned
+ * result shipped with the game is used only when it was made with the same fingerprint; any change
+ * to them and the game plans those steps itself again, as before, until scripts/bake_plan.mjs is run.
+ */
+function planSourceHash(): string {
+  // Each planned step's own file and what it imports; World.tsx, which gives them what they read and runs them in order, by its own text alone.
+  const roots = ['src/world/buildingSetback.ts', 'src/world/infillPlots.ts', 'src/world/streetPresets.ts', 'src/world/mapData.ts', 'src/world/collision.ts', 'src/world/restricted.ts', 'src/world/planBake.ts']
+  const seen = new Set<string>()
+  const hash = createHash('sha256')
+  const visit = (file: string) => {
+    if (seen.has(file) || !existsSync(file)) return
+    seen.add(file)
+    const text = readFileSync(file, 'utf8')
+    hash.update(file).update(text)
+    for (const [, from] of text.matchAll(/from '(\.{1,2}\/[^']+)'/g)) {
+      const base = resolve(dirname(file), from)
+      for (const candidate of [`${base}.ts`, `${base}.tsx`, base]) if (existsSync(candidate) && !candidate.endsWith('.json')) visit(candidate)
+    }
+  }
+  for (const root of roots) visit(resolve(root))
+  hash.update(readFileSync('src/world/World.tsx', 'utf8'))
+  for (const name of readdirSync('public/data').filter((file) => file.endsWith('.geojson')).sort()) hash.update(name).update(readFileSync(join('public/data', name)))
+  return hash.digest('hex').slice(0, 16)
 }
 
 /** vite-plugin-wasm's types describe its CommonJS build; in its ES build, used here, the default export is the plugin. */
@@ -74,7 +105,7 @@ const { version } = JSON.parse(readFileSync('package.json', 'utf8')) as { versio
 
 export default defineConfig({
   // The game's version, shown on the title screen (src/game/brand.ts).
-  define: { __APP_VERSION__: JSON.stringify(version) },
+  define: { __APP_VERSION__: JSON.stringify(version), __PLAN_HASH__: JSON.stringify(planSourceHash()) },
   // Rapier's standard build imports its .wasm file directly (src/physics/rapier.ts).
   plugins: [react(), wasm(), packMapData(), preloadFirstFiles()],
 })

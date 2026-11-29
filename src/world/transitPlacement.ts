@@ -606,11 +606,26 @@ function giveHeadroom(decks: Flyover[]) {
   }
   const lifts = decks.map((deck) => deck.heights.map(() => 0))
   const endsOf = (deck: Flyover) => [deck.path.points[0], deck.path.points[deck.path.points.length - 1]]
+  // Each deck's box: two decks whose boxes are further apart than their roadways reach never meet,
+  // and a point of one outside the other's box meets none of it (every pair's every point was measured: half a second of the load).
+  const boxes = decks.map(({ path }) => {
+    let [minX, minZ, maxX, maxZ] = [Infinity, Infinity, -Infinity, -Infinity]
+    for (const [x, z] of path.points) {
+      minX = Math.min(minX, x)
+      minZ = Math.min(minZ, z)
+      maxX = Math.max(maxX, x)
+      maxZ = Math.max(maxZ, z)
+    }
+    return [minX, minZ, maxX, maxZ]
+  })
   for (let a = 0; a < decks.length; a++) {
     for (let b = a + 1; b < decks.length; b++) {
       const A = decks[a]
       const B = decks[b]
       const reach = (A.width + B.width) / 2
+      const boxB = boxes[b]
+      const boxA = boxes[a]
+      if (boxA[0] > boxB[2] + reach || boxB[0] > boxA[2] + reach || boxA[1] > boxB[3] + reach || boxB[1] > boxA[3] + reach) continue
       // Where the two are one road: ends of theirs that meet (a joint). Leading away from a joint
       // they lie over each other for a while at an angle, which is a fork, not one crossing over the
       // other. Taken for a crossing, each was lifted clear of the other in turn, pass after pass: at
@@ -619,6 +634,7 @@ function giveHeadroom(decks: Flyover[]) {
       for (let i = 1; i < A.path.points.length; i++) {
         const [ax, az] = A.path.points[i]
         const [pax, paz] = A.path.points[i - 1]
+        if (ax < boxB[0] - reach || ax > boxB[2] + reach || az < boxB[1] - reach || az > boxB[3] + reach) continue
         if (shared.some(([x, z]) => Math.hypot(ax - x, az - z) < HEADROOM.fork)) continue
         for (let j = 1; j < B.path.points.length; j++) {
           const [bx, bz] = B.path.points[j]
