@@ -1,6 +1,6 @@
 import { keyFor } from '../game/keyBindings'
 import { isKey } from '../game/keyBindings'
-import { Suspense, use, useEffect, useMemo, useRef } from 'react'
+import { Suspense, use, useEffect, useMemo, useRef, useState } from 'react'
 import { useGameStore } from '../game/gameStore'
 import { MISSION_RULES } from '../game/missionConfig'
 import { livePlayer, liveRoute } from '../game/livePlayer'
@@ -10,14 +10,51 @@ import { PLAY_AREA, PLAY_AREA_DEPTH, PLAY_AREA_WIDTH } from '../world/worldUtils
 import { createMapLabels, drawMapLabels } from './mapLabels'
 import { useRoomStore } from '../net/room'
 import { createMapImage, currentTarget, drawFriendDot, drawPin, fitCanvas, GROUND_COLOR, IMAGE_SCALE, PLAYER_COLOR, drawLandmarkDot } from './mapDrawing'
-import { mapMarkers } from '../game/mapMarkers'
+import { mapMarkers, mapPlaces, type MapFuelStop } from '../game/mapMarkers'
 import { setMapOpen, useUi } from './uiState'
 
 /*
  * The full map: all of HSR, north up, over the game (which keeps running). The rider's arrow, the
- * route, the stop, home and the dark stores, and street names. Wheel to zoom, drag to move. With
- * no order on, a click sets a waypoint the minimap and route lead to. Tab, Esc or the button closes it.
+ * route, the stop, home and the dark stores, the petrol bunks, and street names. Wheel to zoom,
+ * drag to move. With no order on, a click sets a waypoint the minimap and route lead to. Tab, Esc or
+ * the button closes it. Petrol (the button, or P) lists the nearest bunks: one picked is shown on
+ * the map and, with no order on, made the waypoint.
  */
+
+/** How many bunks the Petrol list shows, nearest first. */
+const FUEL_LISTED = 6
+/** The zoom a bunk picked from the list is shown at. */
+const FUEL_ZOOM = 4
+
+/** Metres as the list says them: "350 m", "1.4 km". */
+function distanceText(metres: number): string {
+  return metres < 950 ? `${Math.round(metres / 10) * 10} m` : `${(metres / 1000).toFixed(1)} km`
+}
+
+/** A petrol bunk on the map: a dark disc ringed in its brand's colour, with a fuel pump in it. */
+function drawFuelPin(context: CanvasRenderingContext2D, x: number, y: number, color: string, chosen: boolean) {
+  const radius = chosen ? 11 : 8
+  context.beginPath()
+  context.arc(x, y, radius, 0, Math.PI * 2)
+  context.fillStyle = '#0f1115'
+  context.fill()
+  context.lineWidth = chosen ? 3 : 2
+  context.strokeStyle = color
+  context.stroke()
+  // The pump: a body, its window, and the hose out to one side.
+  const s = radius / 8
+  context.fillStyle = '#f4f1e8'
+  context.fillRect(x - 3.5 * s, y - 4.5 * s, 5 * s, 9 * s)
+  context.fillStyle = '#0f1115'
+  context.fillRect(x - 2.5 * s, y - 3.5 * s, 3 * s, 2.5 * s)
+  context.strokeStyle = '#f4f1e8'
+  context.lineWidth = 1.2 * s
+  context.beginPath()
+  context.moveTo(x + 1.5 * s, y - 2 * s)
+  context.lineTo(x + 3.5 * s, y)
+  context.lineTo(x + 3.5 * s, y + 3 * s)
+  context.stroke()
+}
 
 const FRAME_MS = 32
 const MIN_ZOOM = 1
@@ -25,6 +62,8 @@ const MAX_ZOOM = 8
 /** A press that moves less than this, in pixels, is a click rather than a drag. */
 const CLICK_SLOP = 5
 const HOME_COLOR = '#7fb2ff'
+/** The key that opens the Petrol list while the map is open (the phone's own key, P, is held off meanwhile). */
+const FUEL_KEY = 'KeyP'
 
 type Camera = { zoom: number; centreX: number; centreZ: number }
 
@@ -61,6 +100,37 @@ function MapCanvas() {
   const hasOrder = useGameStore((state) => state.mission !== null)
   const waypoint = useGameStore((state) => state.waypoint)
   const setWaypoint = useGameStore((state) => state.setWaypoint)
+  // The Petrol list: open or not, and the bunk last picked from it (drawn larger).
+  const [fuelOpen, setFuelOpen] = useState(false)
+  const chosenFuel = useRef<MapFuelStop | null>(null)
+  const nearestFuel = useMemo(
+    () => (fuelOpen ? [...mapPlaces.fuel].map((stop) => ({ stop, away: Math.hypot(stop.x - livePlayer.x, stop.z - livePlayer.z) })).sort((a, b) => a.away - b.away).slice(0, FUEL_LISTED) : []),
+    [fuelOpen],
+  )
+  /** Shows a bunk on the map, and leads to it (the road in front of it) when there's no order to follow. */
+  const goToFuel = (stop: MapFuelStop) => {
+    chosenFuel.current = stop
+    camera.current.zoom = Math.max(camera.current.zoom, FUEL_ZOOM)
+    camera.current.centreX = stop.x
+    camera.current.centreZ = stop.z
+    const { planner, mission } = useGameStore.getState()
+    if (planner && !mission) {
+      const node = findNearestNode(planner.graph, stop.roadX, stop.roadZ)
+      setWaypoint({ x: planner.graph.xs[node], z: planner.graph.zs[node], node })
+    }
+    setFuelOpen(false)
+  }
+  // P toggles the list while the map is open.
+  useEffect(() => {
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.code !== FUEL_KEY || event.repeat) return
+      event.preventDefault()
+      event.stopPropagation()
+      setFuelOpen((open) => !open)
+    }
+    window.addEventListener('keydown', handleKey, true)
+    return () => window.removeEventListener('keydown', handleKey, true)
+  }, [])
 
   const scaleFor = (width: number, height: number) => scaleOf(camera.current, width, height)
 
@@ -123,10 +193,14 @@ function MapCanvas() {
         bounds: [4, 4, width - 4, height - 4],
       })
 
-      // Landmarks, dark stores, home, the stop, and the rider on top.
+      // Landmarks, petrol bunks, dark stores, home, the stop, and the rider on top.
       for (const marker of mapMarkers.list) {
         const [x, y] = project(marker.x, marker.z)
         drawLandmarkDot(context, x, y, marker.color)
+      }
+      for (const stop of mapPlaces.fuel) {
+        const [x, y] = project(stop.x, stop.z)
+        drawFuelPin(context, x, y, stop.color, stop === chosenFuel.current)
       }
       const { planner, home } = useGameStore.getState()
       for (const store of planner?.stores ?? []) {
@@ -223,6 +297,25 @@ function MapCanvas() {
           setWaypoint({ x: planner.graph.xs[node], z: planner.graph.zs[node], node })
         }}
       />
+      <div className="full-map-fuel">
+        <button type="button" className="full-map-fuel-button" aria-expanded={fuelOpen} onClick={() => setFuelOpen((open) => !open)}>
+          <kbd>P</kbd> Petrol
+        </button>
+        {fuelOpen && (
+          <ol className="full-map-fuel-list" aria-label="Nearest petrol bunks">
+            {nearestFuel.length === 0 && <li className="full-map-fuel-none">No petrol bunks on the map</li>}
+            {nearestFuel.map(({ stop, away }, index) => (
+              <li key={`${stop.x},${stop.z}`}>
+                <button type="button" onClick={() => goToFuel(stop)} autoFocus={index === 0}>
+                  <span className="full-map-fuel-swatch" style={{ background: stop.color }} aria-hidden="true" />
+                  <span className="full-map-fuel-name">{stop.name}</span>
+                  <span className="full-map-fuel-away">{distanceText(away)}</span>
+                </button>
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
       <p className="full-map-hint">
         {hasOrder ? `Following your order · ${keyFor('map')} or Esc to close` : `Click to set a waypoint · drag to move · scroll to zoom · ${keyFor('map')} or Esc to close`}
         {waypoint && !hasOrder && (
