@@ -2,7 +2,7 @@ import react from '@vitejs/plugin-react'
 import wasmModule from 'vite-plugin-wasm'
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { defineConfig, type PluginOption } from 'vite'
 
@@ -85,7 +85,8 @@ function planSourceHash(): string {
     if (seen.has(file) || !existsSync(file)) return
     seen.add(file)
     const text = readFileSync(file, 'utf8')
-    hash.update(file).update(text)
+    // By its path in the project, not on this machine: a build elsewhere (Netlify's) must make the same fingerprint.
+    hash.update(relative(process.cwd(), file).split(sep).join('/')).update(text)
     for (const [, from] of text.matchAll(/from '(\.{1,2}\/[^']+)'/g)) {
       const base = resolve(dirname(file), from)
       for (const candidate of [`${base}.ts`, `${base}.tsx`, base]) if (existsSync(candidate) && !candidate.endsWith('.json')) visit(candidate)
