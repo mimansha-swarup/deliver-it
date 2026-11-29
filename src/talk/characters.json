@@ -4,7 +4,7 @@
     "lines: every spoken line. id, character, line (Kannada-English, as said), english (what it means, for the screen), notes (for whoever records it). Ids ending .1, .2 are variants: a node that says 'talk.rider.gossip' gets one of them, never the same twice running. They are added to the voice script (scripts/voice_files.mjs writes VOICE_SCRIPT.csv, which says each is not yet recorded).",
     "characters: id, name (shown on the card), prompt (after the E key), where (who stands there: chaiStall, societyGate, darkStore, busStop or bumpedAuto), look (body: man, teen, uncle, guy, office or saree; tint 0 to 1 picks the clothes' colour), start (the first node whose 'if' holds) and nodes.",
     "A node: say (a line id or its family), or pick (a list of say/after, each with an if: the first that holds is said), after (words only on the screen, after the line), do (effects on arriving) and choices. Nobody says the same line twice in one talk, and a choice whose node has only lines already heard isn't offered, so a node may lead back to itself ('One more?') without going round for ever. The talk also ends if the rider moves a few metres off. A choice: text (the rider's words), if, do, go (the next node; left out, the talk ends).",
-    "if: comparisons joined by &, of credits, visits (talks with this person so far), deliveries (to the guard's building), hour, rush (0 or 1), jam (0 or 1: something is blocking a road), order (0 or 1: an order is on), riding (0 or 1: giving someone a lift) and trial (0 or 1: a time trial is on). Example: 'credits>=10 & order=0'.",
+    "if: comparisons joined by &, of credits, visits (talks with this person so far), deliveries (to the guard's building), hour, rush (0 or 1), jam (0 or 1: something is blocking a road), order (0 or 1: an order is on), riding (0 or 1: giving someone a lift), trial (0 or 1: a time trial is on) and explore (0 or 1: Explore mode, with no orders and no money to spend: a choice about either carries 'explore=0'). Example: 'credits>=10 & order=0'.",
     "do: spend:<rupees>:<label>, earn:<rupees>:<label>, fresh:<deliveries> (rested: the next deliveries tip more), jamTip (what is blocked, again when the next order is accepted), planTrial then timeTrial (works out, then starts, a race to a place nearby), planLift then lift (works out where they want to go, then takes them there), release (the auto drives on).",
     "Words in braces are filled in on the screen only: {name} the rider's name, {place} where they want to go or the race ends, {seconds}, {reward}, {deliveries}, {jam} what is blocked and where."
   ],
@@ -80,15 +80,21 @@
         "hello": {
           "say": "talk.chai.hello",
           "choices": [
-            { "text": "Ondu cutting chai kodi, anna. (₹10)", "if": "credits>=10", "do": ["spend:10:Cutting chai", "fresh:1"], "go": "tea" },
-            { "text": "Chai beku, anna... but I'm broke today.", "if": "credits<10", "do": ["fresh:1"], "go": "free" },
+            { "text": "Ondu cutting chai kodi, anna. (₹10)", "if": "credits>=10 & explore=0", "do": ["spend:10:Cutting chai", "fresh:1"], "go": "tea" },
+            { "text": "Chai beku, anna... but I'm broke today.", "if": "credits<10 & explore=0", "do": ["fresh:1"], "go": "free" },
             { "text": "Traffic hegide, anna?", "go": "jam" },
-            { "text": "Later, anna. Order ide." }
+            { "text": "Ondu cutting chai kodi, anna.", "if": "explore=1", "go": "chai" },
+            { "text": "Later, anna. Order ide.", "if": "explore=0" },
+            { "text": "Later, anna.", "if": "explore=1" }
           ]
         },
         "tea": {
           "say": "talk.chai.tea",
           "after": " (Rested: your next delivery tips a little more.)",
+          "choices": [{ "text": "Traffic hegide, anna?", "go": "jam" }, { "text": "Thanks, anna. Barteeni." }]
+        },
+        "chai": {
+          "say": "talk.chai.tea",
           "choices": [{ "text": "Traffic hegide, anna?", "go": "jam" }, { "text": "Thanks, anna. Barteeni." }]
         },
         "free": {
@@ -99,7 +105,10 @@
         "jam": {
           "pick": [{ "if": "rush=1", "say": "talk.chai.jam.rush" }, { "if": "jam=1", "say": "talk.chai.jam.event", "after": " ({jam})" }, { "say": "talk.chai.jam.clear" }],
           "do": ["jamTip"],
-          "choices": [{ "text": "Thanks, anna. I'll remember that for the next order.", "go": "bye" }]
+          "choices": [
+            { "text": "Thanks, anna. I'll remember that for the next order.", "if": "explore=0", "go": "bye" },
+            { "text": "Thanks, anna. Good to know.", "if": "explore=1", "go": "bye" }
+          ]
         },
         "bye": { "say": "talk.chai.bye", "choices": [] }
       }
@@ -191,7 +200,7 @@
           "choices": [
             { "text": "Hop on, aunty. I'll drop you there.", "if": "order=0 & riding=0 & trial=0", "do": ["lift"], "go": "lift" },
             { "text": "Straight down this road, aunty, then ask at the signal.", "go": "told" },
-            { "text": "Sorry aunty, I have an order to deliver.", "go": "busy" }
+            { "text": "Sorry aunty, I have an order to deliver.", "if": "explore=0", "go": "busy" }
           ]
         },
         "lift": { "say": "talk.aunty.lift", "choices": [] },
@@ -211,7 +220,7 @@
           "say": "talk.auto.argue",
           "choices": [
             { "text": "Sorry, anna. My mistake.", "go": "calm" },
-            { "text": "Take ₹50 for the scratch, anna.", "if": "credits>=50", "do": ["spend:50:Auto anna, for a scratch"], "go": "paid" },
+            { "text": "Take ₹50 for the scratch, anna.", "if": "credits>=50 & explore=0", "do": ["spend:50:Auto anna, for a scratch"], "go": "paid" },
             { "text": "You braked all of a sudden!", "go": "again" }
           ]
         },

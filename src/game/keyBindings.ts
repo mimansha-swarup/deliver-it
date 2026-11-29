@@ -18,6 +18,7 @@ export type Action =
   | 'nitro'
   | 'mount'
   | 'interact'
+  | 'interactAlt'
   | 'online'
   | 'accept'
   | 'decline'
@@ -40,6 +41,7 @@ export const ACTIONS: { id: Action; label: string; group: 'Riding' | 'On foot' |
   { id: 'horn', label: 'Horn', group: 'Riding' },
   { id: 'mount', label: 'Get off or on the vehicle', group: 'On foot' },
   { id: 'interact', label: 'Use: pick up, ring, hand over, enter', group: 'On foot' },
+  { id: 'interactAlt', label: 'Use the other thing, when two are in reach', group: 'On foot' },
   { id: 'online', label: 'Go online or offline', group: 'Work' },
   { id: 'accept', label: 'Accept an order', group: 'Work' },
   { id: 'decline', label: 'Decline an order', group: 'Work' },
@@ -61,6 +63,7 @@ export const DEFAULT_KEYS: Record<Action, string[]> = {
   nitro: ['ShiftLeft', 'ShiftRight'],
   mount: ['KeyF'],
   interact: ['KeyE'],
+  interactAlt: ['KeyQ'],
   online: ['KeyO'],
   accept: ['KeyY'],
   decline: ['KeyX'],

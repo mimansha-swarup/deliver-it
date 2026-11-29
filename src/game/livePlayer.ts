@@ -53,6 +53,8 @@ export const liveRoute = {
 /** A camera position that takes over from the normal view for a moment, such as a handover. */
 export const liveShot = {
   active: false,
+  /** Whose shot it is: the hand-over's or a talk's. Each lets go only of its own. */
+  by: '' as '' | 'handoff' | 'talk',
   cameraX: 0,
   cameraZ: 0,
   lookX: 0,
