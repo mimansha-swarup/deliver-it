@@ -32,6 +32,8 @@ export const tuning = {
   radius: SCOOTER.collisionRadius,
   halfLength: SCOOTER.collisionRadius,
   cab: false,
+  /** Whether it carries the Deliver It box: only the rider's own scooter does (a crash knocks it off). */
+  box: true,
   dents: 0,
   response: 8,
   coasting: SCOOTER.coasting,
@@ -56,6 +58,7 @@ export function applyVehicle(spec: VehicleSpec, upgrades: UpgradeLevels) {
   tuning.radius = spec.size.cab ? spec.size.width / 2 : SCOOTER.collisionRadius
   tuning.halfLength = spec.size.cab ? spec.size.length / 2 : SCOOTER.collisionRadius
   tuning.cab = spec.size.cab
+  tuning.box = spec.id === 'scooter'
   tuning.dents = 0
   tuning.response = spec.feel.response
   tuning.coasting = spec.feel.coast

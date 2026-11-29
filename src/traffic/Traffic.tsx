@@ -12,6 +12,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from 'rea
 import { useGLTF } from '@react-three/drei'
 import { liveTime } from '../game/slowMotion'
 import { useThree } from '@react-three/fiber'
+import { useLaunch } from '../game/launch'
 import { timed, timedFrame } from '../dev/frameTimes'
 import { JunctionWatch } from './JunctionWatch'
 import * as THREE from 'three'
@@ -39,6 +40,8 @@ import {
   easeDensity,
   hearHorn,
   stepTraffic,
+  needsSeeding,
+  setDensity,
   type Pedestrian,
   type TrafficWorld,
   type Vehicle,
@@ -1381,15 +1384,20 @@ export function Traffic({
     [bodies, people],
   )
 
-  useFrame((_, delta) => {
+  useFrame(({ camera }, delta) => {
     const rider = scooter.current
-    // Busier at the rush hours, quiet at night (duty.ts).
-    easeDensity(world, trafficShare(liveSky.hours), delta)
+    // Busier at the rush hours, quiet at night (duty.ts). The first traffic out is the hour's, at once.
+    if (world.lastAt) easeDensity(world, trafficShare(liveSky.hours), delta)
+    else setDensity(world, trafficShare(liveSky.hours))
+    // What the camera sees, so traffic comes and goes only out of its sight (trafficLogic.ts, `NEAR`).
+    setTrafficView(world, camera)
     // Traffic's lamps come up with the dark (vehicleLamps.ts).
     lampUniforms.uLampNight.value = liveSky.look.night
     // Slowed with the rider's own vehicle for the moment after a crash (game/slowMotion.ts).
     const walkers = Math.round(pedestrians * peopleShare(liveSky.hours))
-    timed('traffic AI', () => stepTraffic(world, rider, vehicles, walkers, Math.min(delta, MAX_STEP) * liveTime.scale, nearVehicles))
+    // Under the loading cover the traffic is put out once and then held as it stands, so the player
+    // first sees it where it was placed round them, not seconds later and driven off.
+    if (needsSeeding(world, rider) || !useLaunch.getState().covered) timed('traffic AI', () => stepTraffic(world, rider, vehicles, walkers, Math.min(delta, MAX_STEP) * liveTime.scale, nearVehicles))
     railClock.value = world.railClock
     // The player's horn is heard by people in the road; and what people make of the riding is said (people/reactions.ts).
     if (liveHorn.at !== heardHorn.current) {
@@ -1401,7 +1409,7 @@ export function Traffic({
     // Debug: the traffic, for checking from the console that no two vehicles overlap.
     if (isDebug()) {
       const debug = window as unknown as { __deliverItTraffic?: unknown; __deliverItCounts?: unknown }
-      debug.__deliverItTraffic = { vehicles: inPlay, people }
+      debug.__deliverItTraffic = { vehicles: inPlay, people, world }
       // Who is out, by how far from the player: for the benchmark's report (scripts/traffic_bench.mjs).
       debug.__deliverItCounts ??= () => {
         const band = <T extends { x: number; z: number }>(items: T[], test: (item: T) => boolean) =>
@@ -1513,6 +1521,26 @@ export function Traffic({
       <CarHeadlights items={inPlay} count={carLights} />
     </>
   )
+}
+
+const viewDirection = new THREE.Vector3()
+/** Half the camera's view across is widened by this, in radians, so what's just off the edge of the screen counts as seen. */
+const VIEW_MARGIN = 0.2
+
+/** Hands the camera's place and the way it looks, on the ground, to the traffic (`TrafficWorld.view`). */
+function setTrafficView(world: TrafficWorld, camera: THREE.Camera) {
+  camera.getWorldDirection(viewDirection)
+  const flat = Math.hypot(viewDirection.x, viewDirection.z) || 1
+  const perspective = camera as THREE.PerspectiveCamera
+  const halfUp = THREE.MathUtils.degToRad((perspective.fov ?? 60) / 2)
+  const halfAcross = Math.atan(Math.tan(halfUp) * (perspective.aspect ?? 16 / 9))
+  const view = world.view
+  view.x = camera.position.x
+  view.z = camera.position.z
+  view.dirX = viewDirection.x / flat
+  view.dirZ = viewDirection.z / flat
+  view.cosHalf = Math.cos(Math.min(Math.PI * 0.48, halfAcross + VIEW_MARGIN))
+  view.known = true
 }
 
 // Models aren't preloaded here: the title screen's loader downloads them (src/game/preload.ts).

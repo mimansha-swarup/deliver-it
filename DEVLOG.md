@@ -12071,3 +12071,148 @@ lines were to be mostly English, with a Kannada word here and there. All four:
   at temperature 0.4, which is steadier. Chosen by measured pitch, not by ear: nobody has listened
   yet. One line in each of the other voices tried is in clips/voice-test (not in git), and
   `MANJU=<speaker>` or `RAVI=<speaker>` before the script records with another.
+
+## 2026-11-29: Entry 280, traffic round the player, a shorter load, talks that look like talks, and Explore's loose ends
+
+A review of entry 275's branch on production, in Explore at 6 pm: 80 vehicles in play and the right
+mix, but about 70 of them 75 m off or more, so the roads round the player still looked empty; a load
+of 15 s on 27th Main and 20.6 s on Hosur Road against the 8 s aimed for; the chai stall's door
+offered before the chai anna beside it; and three things from the last Explore audit still open.
+
+**Where the traffic is** (`NEAR`, trafficLogic.ts). It used to appear 110 to 200 m from the rider and
+go at 240 m, so it spent its life far off.
+- **At the start** it's put out round the player at once, behind the loading cover (`seedTraffic`):
+  a queue back from the stop line on every approach to the three nearest junctions with lights,
+  then the lanes within 150 m at the hour's density, more of it on busy streets and near the player
+  (a lane's share halves at 65 m), two and a half times as much on their own street within 35 m. The
+  places are drawn by chance in proportion to their share, not best-first, which packed everything
+  into the first few metres. Then it's held still until the cover lifts, so the player first sees
+  it where it was placed, not three seconds later and driven off.
+- **A jump** of 40 m or more in one step (nothing drives that fast) puts it out again: the start,
+  where the rider is placed only after the traffic is made, and a teleport. This was why 27th Main,
+  near where the rider is made, started with nobody within 30 m.
+- **From then on** a vehicle the camera can't see that is past 150 m, or more than 90 m behind
+  where it looks, is taken away and put back 40 to 150 m off, ahead of the player or to the side,
+  also out of sight: outside the camera's view across (with a margin), or with a building between
+  them (`hiddenFromView`; poles, trees, low walls and parked cars don't count). Behind the camera,
+  only within 90 m and on a lane going the way it looks: traffic that comes up past the player. Six
+  a tenth of a second at most; of 70 tries the best by the street's share and nearness, the
+  player's own street first. Nothing appears or goes in view. One seen far off isn't looked at again
+  for half a second (the line of sight is the costly part).
+- **Lanes are filed in every grid square they run through**, not only where they start: a main
+  road's lane can be a few hundred metres long, and a player halfway along it wasn't on it at all.
+- The camera tells the traffic where it is and which way it looks each frame (`setTrafficView`).
+
+Vehicles within 30 m and 75 m of the rider, standing still at 6 pm in Explore, on High, headless
+(scripts/near_traffic.mjs; a window takes the keyboard, and keys typed on the machine rode the
+scooter in the first runs), main against this branch:
+
+| Within 30 m / 75 m | at the start | first 10 s | at 30 s | in view within 150 m, first 10 s / at 30 s |
+| --- | --- | --- | --- | --- |
+| 27th Main, main | 0 / 0 | 0 / 0 to 2 | 1 / 6 | 6 to 13 / 14 to 17 |
+| 27th Main, now | 14 / 38 | 7 to 14 / 36 to 43 | 14 to 16 / 31 to 32 | 39 to 44 / 40 to 44 |
+| Hosur Road, main | 0 / 0 | 0 / 0 to 12 | 10 to 16 / 26 to 27 | 12 to 19 / 13 to 15 |
+| Hosur Road, now | 24 / 72 | 23 to 29 / 60 to 74 | 22 to 26 / 47 to 51 | 25 to 31 / 19 to 22 |
+| Agara junction, main | 0 / 0 | 0 / 0 to 8 | 3 to 4 / 22 | 11 to 22 / 20 to 22 |
+| Agara junction, now | 23 / 63 | 20 to 23 / 55 to 67 | 10 to 12 / 41 to 46 | 27 to 33 / 35 to 38 |
+
+Asked for: 8 within 30 m and 20 within 75 m on a main road at any moment. Met at all three, from
+the first frame; in earlier runs 27th Main dipped to 6 within 30 m at 30 s now and then.
+
+Riding (the throttle held from 10 s to 30 s, straight on): 27th Main 15 to 18 within 30 m and 54 to
+57 within 75 m at 30 s; Agara 10 to 13 and 52 to 56. On Hosur Road the scooter ran off into a wall
+with nobody steering, so that run says nothing.
+
+Cost, High, stood still, headless (traffic_bench.mjs, two pairs): traffic AI 0.48 to 0.52 ms a frame
+on 27th Main against main's 0.38, 0.64 to 0.77 on Hosur Road against 0.41 to 0.51; the whole frame
+level on 27th Main and up to a millisecond on Hosur Road, where everything within 40 m drives
+properly whatever the cap, and at 6 pm there's a great deal within 40 m. Low, Hosur Road and Agara:
+traffic AI 0.27 to 0.30 ms against 0.24 to 0.28, the frame level.
+
+**The load.** Profiled first (a CPU profile of the load in Chrome, from Explore pressed to the cover
+lifting), what was suspected wasn't the cause: the commit before entry 275 loads in 12.7 and 13.2 s
+here against 13.0 and 13.3 s now, so the people, the traffic's stand-ins and entry 275 as a whole add
+nothing to speak of; the 684 chai annas are placed with one wall test each (about a millisecond) and
+looked through four times a second. Where the time went: planning the city, about 6 s; each shader's
+error check, a second (asking a shader for its log waits for it to compile, so the few hundred
+compiled one after another); building the parts' shapes, 2 to 2.5 s; and the cover's wait for a
+smooth second. Now:
+- **No shader error checks** outside the dev server (`?shadercheck` puts them back): a broken
+  shader draws nothing, which is seen without a log.
+- **Planning**: the doors kept clear of trees, poles and people are filed in a grid (`inDoorway`
+  checked all 700 for each of some 40,000 things: half a second), and so are the flyovers'
+  stretches (`onAnotherDeck`, `roadwaysAt`: half a second); the pavers' normal map is a flat loop
+  (a third of a second). The plan's two checksums (`?check`) are the same as main's: the same city.
+- **Made on the title screen** (world/madeAhead.ts): once the city is planned there, the heaviest
+  shapes made from it are made too, one between frames, stopping when Play is pressed: the
+  flyovers' decks and pillars (half a second), the grass cover, the kerbs, the building sites and the
+  pavers.
+- Tried and taken out: drawing nothing under the cover until everything is compiled at once
+  (`compileAsync`). It saved a second while the parts went on screen and lost it again in the first
+  real frames, which compiled what the effects add.
+
+| Explore pressed, here (headless, two runs each) | main | now |
+| --- | --- | --- |
+| at once, 27th Main | 13.0, 13.5 s | 11.5, 11.5 s |
+| at once, Hosur Road | 13.1, 13.4 s | 11.8, 11.9 s |
+| after 8 s on the title screen, 27th Main | 7.0, 7.4 s | 6.1, 5.5 s |
+| after 8 s on the title screen, Hosur Road | 7.3, 6.9 s | 6.3, 5.9 s |
+
+On production, Hosur Road: 13.0 s pressed at once, 6.9 s after 15 s on the title screen. The review's
+15 and 20.6 s are this laptop's 13 and 13 s on a slower machine, pressed at once.
+
+**Talks.**
+- **Who's in front is offered first**: someone to talk to within 2.5 m (it was 2.4) and in front of
+  the rider (within about 60° of the way they face) outranks a door beside them; and with two things
+  in reach, the second is offered on its own key, shown beside: `E · Talk to chai anna`,
+  `Q · Go in for a chai`, the other way round facing the door (`spotsInReach`, `interactAlt`,
+  changeable in Controls).
+- **A two-shot**: while the card is up the camera is side-on to the rider and the person, 3.8 m
+  off their middle, on whichever side has room (as the hand-over's shot), and the rider turns to
+  face them. Measured: 90° to the line between them. The hand-over let go of any set shot every
+  frame it wasn't handing over, so the shot now has an owner (`liveShot.by`).
+- **The last card closes** 2.5 s after it shows (it was up to 5.2 s). Measured 2.6 s.
+- **In Explore** nothing about orders or money that can't be spent: a condition `explore` (0 or 1)
+  for characters.json. The chai is free there, without the line about tips; "Later, anna." without
+  "Order ide."; "Good to know." for "I'll remember that for the next order"; no "I have an order to
+  deliver" for the aunty, and no ₹50 for the auto anna's scratch.
+
+**The bus's wheels** were 14-sided, an octagon beside the camera: 32 sides for the tyre and 20 for
+the rim, with the cylinder's own smooth normals (the bus built in code recomputed them after the
+wheels were merged in, which made every side flat). The traffic's other wheels come from the models
+(150 to 530 triangles near, 800 and more on the fleet's) and were round already.
+
+**Explore's loose ends.**
+- **Waving down** a vehicle with the rider still ahead of it: it eases to a stop with its middle
+  level with them (`HAIL_PULL_UP`), instead of braking where it was hailed. Seen: an SUV hailed
+  5.5 m short stopped 0.5 m from level, 2.4 m to the side; an auto 4.5 m short, the same. One already
+  past stops at once, as before. A yellow ring round it on the road and a pointer over its roof show
+  which one it is until the rider gets in or gives up (vehicle/HailMarker.tsx).
+- **The rider's box in the physics world** is the vehicle's own size in a car, a van or a bus
+  (`riderBox`): it was the scooter's, so a borrowed bus drove through whatever lay in the road. In a
+  hatchback it measured 1.7 by 3.6 m. A parked scooter is met at a car's bumper and side too, and
+  is knocked with a car's weight (`hitLoose`).
+- **The delivery box** came off in a crash on any two-wheeler, so a borrowed motorbike threw a
+  Deliver It box it never carried; now only the rider's own scooter drops it, a loose box is drawn
+  only on it, and changing vehicle puts it back on its rack (`tuning.box`).
+
+Checked by script on the production build: the counts and loads above; at a chai stall in Explore,
+the prompts facing the chai anna and facing the door, the talk opened with E, the free chai, the
+Explore lines, the shot's angle and the last card closing; a bus stopped beside the rider, its
+wheels against main's; an SUV, an auto, a bike and a hatchback waved down, the marker on screen, the
+hatchback taken and its box measured.
+
+Not done, or not as asked:
+- **Pressed at once, the load is 11.5 to 11.9 s here, not under 8.** Planning the city is still
+  4.7 s on the way, and after it building the parts and the first frames. With a few seconds on the
+  title screen (where the planning and the parts' heaviest shapes are done) it's 5.5 to 6.3 s.
+  Under 8 s pressed at once needs the planning off the main thread (a worker) or kept between
+  visits; neither is done.
+- Riding fast down a long straight road, nothing comes the other way from beyond view: traffic
+  is only put out where it can't be seen, so on a straight it comes from the side streets and from
+  behind. Standing, and at junctions, the counts above hold.
+- Hosur Road and Agara start far fuller than asked (20 to 29 within 30 m, 55 to 74 within 75 m): the busiest roads take
+  most of the share. Not thinned.
+- The crash on a borrowed motorbike, and a bus driven into parked scooters, weren't played: the
+  box and the bigger pusher were checked by their code and the hatchback's measurement.
+- Medium wasn't measured.

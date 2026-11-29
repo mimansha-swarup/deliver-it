@@ -77,6 +77,8 @@ function place(state: ScooterState, { x, z, heading }: Pose) {
   state.lean = 0
   state.drifting = false
   state.nitroOn = false
+  // Into another vehicle, or back onto their own: the box is on its rack (it only comes off the scooter in a crash).
+  state.bag.loose = false
 }
 
 function mount(state: ScooterState) {
