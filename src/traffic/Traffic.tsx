@@ -32,7 +32,7 @@ import { getModel, TRAFFIC_MODELS_URL, TWO_WHEELERS_URL, EXTRA_PEOPLE, FLEET_MOD
 import { GAIT, HIP, IDLE_POSE, KNEE } from './gait'
 import { createWomanFrom } from './peopleShapes'
 import { createBusFromModel, createBusGeometry } from './bus'
-import { cameraDistance, isDetailed, lodCamera } from './vehicleLod'
+import { cameraDistance, isDetailed, LOD_MARGIN, lodCamera } from './vehicleLod'
 import {
   takeHonks,
   takeImpacts,
@@ -45,6 +45,8 @@ import {
   RAIL,
   setDensity,
   type Pedestrian,
+  railDrawnAt,
+  type RailDraw,
   type TrafficWorld,
   type Vehicle,
   type VehicleKind,
@@ -204,12 +206,14 @@ type Moving = {
   braking?: boolean
   indicator?: -1 | 0 | 1
   hazard?: boolean
-  /** On rails (trafficLogic.ts' `RAIL`): drawn as its far stand-in, written only when it's stepped, and drawn along its last three steps a moment behind (`writeRails`). */
+  /** On rails (trafficLogic.ts' `RAIL`): drawn as its far stand-in, written only when it's stepped, and carried on between steps (`writeRails`). */
   rail?: boolean
   railSpeed?: number
   railStamp?: number
   /** Put out where the camera could see it, at this time on the `railClock`: it's dithered in over `NEAR.fade` seconds (`RAILS_SEEN_THROUGH`). */
   fadeFrom?: number
+  /** What its last step on rails left to draw it by (`writeRails`). */
+  railDraw?: RailDraw
   /**
    * Driving properly but far off (trafficLogic.ts' `FAR_FULL`), it's stepped every other frame: `owed`
    * is the time not yet stepped, and it's drawn carried on by its `speed` for that long, so it moves
@@ -349,74 +353,65 @@ function writePacked(instances: THREE.InstancedMesh, items: Moving[], reach: num
   if (foot) foot.needsUpdate = true
 }
 
-/** The traffic's own time, in seconds (the world's `railClock`): vehicles on rails are drawn along their last steps by it, in the shader. */
+/** The traffic's own time, in seconds (the world's `railClock`): vehicles on rails are carried on from their last step by it, in the shader. */
 const railClock = { value: 0 }
 
 /** Steps on rails are a tenth of a second apart: one taken longer or shorter than this is slid over this at most or least, in seconds. */
-/** Each rail copy's last three steps, newest first: when, and where each put it. */
-type RailMemory = { stamps: Float32Array; xs: Float32Array; zs: Float32Array }
-
-/** Rail copies are drawn this far in the past, in seconds: longer than the most time between two steps (a tenth of a second, a frame late at 30 a second). */
-const RAIL_DELAY = RAIL.drawnBehind
-/** The time between two steps on rails, in seconds: a fresh path is made up of steps this far apart. */
-const RAIL_STEP = RAIL.every
-/** A copy that moved further than this in one step was put somewhere new (back on the road, or a jump): its path starts again there, in metres. */
-const RAIL_JUMP = 8
+/**
+ * A copy on rails is drawn from its newest step carried on along its length at its speed (at most
+ * `RAIL.carryMost` seconds' worth), plus a correction that fades away (`RAIL.fixFade` seconds): the
+ * difference, when the step came, between where it was drawn and where the step put it. So it is
+ * never behind and never jumps: a step that disagrees with how it was drawn is glided into.
+ */
+const RAIL_FIX_MOST = 6
 
 /**
  * The vehicles on rails, each in its own place in the list (a copy that isn't on rails is shrunk to
  * nothing): only the ones stepped since they were last written are written again, a few each
- * frame. `rails` remembers each copy's last three steps. Each is written at its newest place, with
- * the way back to the two before in its own frame (`aRailPath`) and when the three were (`aRailTime`):
- * the shader draws it along that path, `RAIL_DELAY` behind.
+ * frame (`stamps` remembers each copy's last step). Each is written at its newest place with its
+ * speed and when (`aRailMove`) and its correction in its own frame (`aRailFix`): see `railDrawnAt`.
+ * What's written is kept on the vehicle (`railDraw`), for the next step's correction and for the
+ * traffic to set it down exactly there when it comes off its rails.
  */
-function writeRails(instances: THREE.InstancedMesh, items: Moving[], rails: RailMemory, path: THREE.InstancedBufferAttribute, times: THREE.InstancedBufferAttribute, fade: THREE.InstancedBufferAttribute, signal: THREE.InstancedBufferAttribute | null) {
+function writeRails(instances: THREE.InstancedMesh, items: Moving[], stamps: Float32Array, move: THREE.InstancedBufferAttribute, fixes: THREE.InstancedBufferAttribute, fade: THREE.InstancedBufferAttribute, signal: THREE.InstancedBufferAttribute | null) {
   let changed = false
-  const { stamps, xs, zs } = rails
   for (let index = 0; index < items.length; index++) {
     const item = items[index]
     const shown = item.rail === true && !item.hidden && Math.abs(item.x) < NOWHERE
     const stamp = shown ? (item.railStamp ?? 0) : -1
-    const at = index * 3
-    if (stamps[at] === stamp) continue
+    if (stamps[index] === stamp) continue
+    stamps[index] = stamp
     changed = true
-    // The path moves up a step: the newest becomes the one before, and so on. Newly shown (back on
-    // its rails, or put out), or moved somewhere new, it starts again as a path it has been coming
-    // along at its speed, a step apart: it carries on moving from the first frame, not standing a moment.
-    const fresh = !shown || stamps[at] < 0 || Math.hypot(xs[at] - item.x, zs[at] - item.z) > RAIL_JUMP
-    const pace = item.railSpeed ?? item.speed ?? 0
-    for (const k of [2, 1]) {
-      stamps[at + k] = fresh ? stamp - k * RAIL_STEP : stamps[at + k - 1]
-      xs[at + k] = fresh ? item.x - Math.sin(item.heading) * pace * k * RAIL_STEP : xs[at + k - 1]
-      zs[at + k] = fresh ? item.z - Math.cos(item.heading) * pace * k * RAIL_STEP : zs[at + k - 1]
-    }
-    stamps[at] = stamp
-    xs[at] = item.x
-    zs[at] = item.z
-    // The ways back to the two steps before, turned into its own frame (three's turn about y, undone).
+    let fixX = 0
+    let fixZ = 0
+    if (shown) {
+      // Where it was drawn a moment ago: on its rails, from its last step; just off a full drive, where it is.
+      const before = item.railDraw
+      if (before && stamp - before.stamp < 1) {
+        const [drawnX, drawnZ] = railDrawnAt(before, stamp)
+        fixX = drawnX - item.x
+        fixZ = drawnZ - item.z
+        if (Math.hypot(fixX, fixZ) > RAIL_FIX_MOST) fixX = fixZ = 0
+      }
+      item.railDraw = { stamp, x: item.x, z: item.z, heading: item.heading, speed: item.railSpeed ?? 0, fixX, fixZ }
+    } else item.railDraw = undefined
+    // The correction in its own frame (three's turn about y, undone).
     const cos = Math.cos(item.heading)
     const sin = Math.sin(item.heading)
-    const back = (k: number): [number, number] => {
-      const worldX = xs[at + k] - item.x
-      const worldZ = zs[at + k] - item.z
-      return [worldX * cos - worldZ * sin, worldX * sin + worldZ * cos]
-    }
-    const [oneX, oneZ] = back(1)
-    const [twoX, twoZ] = back(2)
     transform.position.set(item.x, ROAD_HEIGHT + item.lift, item.z)
     transform.rotation.set(0, item.heading, 0)
     transform.scale.setScalar(shown ? 1 : 0)
     transform.updateMatrix()
     instances.setMatrixAt(index, transform.matrix)
-    path.setXYZW(index, oneX, oneZ, twoX, twoZ)
-    times.setXYZ(index, stamp, stamps[at + 1], stamps[at + 2])
+    move.setXY(index, shown ? (item.railSpeed ?? 0) : 0, stamp)
+    fixes.setXY(index, fixX * cos - fixZ * sin, fixX * sin + fixZ * cos)
     fade.setX(index, item.fadeFrom ?? -1)
     if (signal) signal.setXYZ(index, item.braking ? 1 : 0, 0, 0)
   }
   if (!changed) return
   instances.instanceMatrix.needsUpdate = true
-  path.needsUpdate = true
-  times.needsUpdate = true
+  move.needsUpdate = true
+  fixes.needsUpdate = true
   fade.needsUpdate = true
   if (signal) signal.needsUpdate = true
 }
@@ -504,26 +499,23 @@ function MovingInstances({
     return attribute
   }, [seatedRider, items.length, geometry])
 
-  // On rails: each copy's path back over its last two steps and when they were (`aRailPath`, `aRailTime`), and its last three steps.
+  // On rails: each copy's speed and step time (`aRailMove`), its correction (`aRailFix`), its fade-in (`aRailFade`), and its last step written.
   const rail = useMemo(() => {
     if (!rails || items.length === 0) return null
-    const path = new THREE.InstancedBufferAttribute(new Float32Array(items.length * 4), 4)
-    const times = new THREE.InstancedBufferAttribute(new Float32Array(items.length * 3), 3)
-    path.setUsage(THREE.DynamicDrawUsage)
-    times.setUsage(THREE.DynamicDrawUsage)
+    const move = new THREE.InstancedBufferAttribute(new Float32Array(items.length * 2), 2)
+    const fixes = new THREE.InstancedBufferAttribute(new Float32Array(items.length * 2), 2)
     const fade = new THREE.InstancedBufferAttribute(new Float32Array(items.length).fill(-1), 1)
-    fade.setUsage(THREE.DynamicDrawUsage)
-    geometry.setAttribute('aRailPath', path)
-    geometry.setAttribute('aRailTime', times)
+    for (const attribute of [move, fixes, fade]) attribute.setUsage(THREE.DynamicDrawUsage)
+    geometry.setAttribute('aRailMove', move)
+    geometry.setAttribute('aRailFix', fixes)
     geometry.setAttribute('aRailFade', fade)
-    const memory: RailMemory = { stamps: new Float32Array(items.length * 3).fill(-2), xs: new Float32Array(items.length * 3), zs: new Float32Array(items.length * 3) }
-    return { path, times, fade, memory }
+    return { move, fixes, fade, stamps: new Float32Array(items.length).fill(-2) }
   }, [rails, items.length, geometry])
 
   useFrame(({ clock }) => {
     if (!mesh.current) return
     if (rail) {
-      writeRails(mesh.current, items, rail.memory, rail.path, rail.times, rail.fade, signal)
+      writeRails(mesh.current, items, rail.stamps, rail.move, rail.fixes, rail.fade, signal)
       if (material.current) updateReflection(material.current)
       return
     }
@@ -993,30 +985,21 @@ const LAMPS_SEEN_THROUGH = seeThrough((shader) => {
   addLampGlow(shader)
   addWindowGlass(shader)
 })
-/**
- * A far stand-in on rails: as any with lamps, drawn along the path of its last three steps at
- * `RAIL_DELAY` seconds ago (`aRailPath`: the way back to the two steps before, in its own frame;
- * `aRailTime`: when the three were). Steps come a tenth of a second apart, or a little more, and the
- * delay is longer than any gap, so a new step only adds to the path beyond what's drawn: it moves on
- * smoothly whenever the steps fall. It used to be carried on straight ahead at its last speed and
- * set down where each step put it: a hop ten times a second whenever it slowed, sped up or turned.
- */
+/** A far stand-in on rails: as any with lamps, drawn as `railDrawnAt` says (from its newest step, carried on, with a fading correction), and faded in if it was put out in sight. */
 const RAILS_SEEN_THROUGH = seeThrough((shader) => {
   tintPaintOnly(shader)
   addLampGlow(shader)
   addWindowGlass(shader)
   shader.uniforms.uRailClock = railClock
   shader.vertexShader = shader.vertexShader
-    .replace('void main() {', 'attribute vec4 aRailPath;\nattribute vec3 aRailTime;\nattribute float aRailFade;\nuniform float uRailClock;\nvarying float vRailKept;\nvoid main() {')
+    .replace('void main() {', 'attribute vec2 aRailMove;\nattribute vec2 aRailFix;\nattribute float aRailFade;\nuniform float uRailClock;\nvarying float vRailKept;\nvoid main() {')
     .replace(
       '#include <begin_vertex>',
       `#include <begin_vertex>
   {
-    float drawnAt = max(uRailClock - ${RAIL_DELAY.toFixed(3)}, aRailTime.z);
-    vec2 back;
-    if (drawnAt >= aRailTime.y) back = aRailPath.xy * (1.0 - clamp((drawnAt - aRailTime.y) / max(aRailTime.x - aRailTime.y, 0.001), 0.0, 1.0));
-    else back = mix(aRailPath.zw, aRailPath.xy, clamp((drawnAt - aRailTime.z) / max(aRailTime.y - aRailTime.z, 0.001), 0.0, 1.0));
-    transformed.xz += back;
+    float railAge = max(uRailClock - aRailMove.y, 0.0);
+    transformed.z += aRailMove.x * min(railAge, ${RAIL.carryMost.toFixed(3)});
+    transformed.xz += aRailFix * exp(-railAge / ${RAIL.fixFade.toFixed(3)});
     // Put out in the camera's sight: whole after NEAR.fade seconds (-1: always whole).
     vRailKept = aRailFade < 0.0 ? 1.0 : clamp((uRailClock - aRailFade) / ${NEAR.fade.toFixed(2)}, 0.0, 1.0);
   }`,
@@ -1488,7 +1471,7 @@ export function Traffic({
     const walkers = Math.round(pedestrians * peopleShare(liveSky.hours))
     // Under the loading cover the traffic is put out once and then held as it stands, so the player
     // first sees it where it was placed round them, not seconds later and driven off.
-    if (needsSeeding(world, rider) || !useLaunch.getState().covered) timed('traffic AI', () => stepTraffic(world, rider, vehicles, walkers, Math.min(delta, MAX_STEP) * liveTime.scale, nearVehicles))
+    if (needsSeeding(world, rider) || !useLaunch.getState().covered) timed('traffic AI', () => stepTraffic(world, rider, vehicles, walkers, Math.min(delta, MAX_STEP) * liveTime.scale, nearVehicles, detail + LOD_MARGIN + ALWAYS_SLACK))
     railClock.value = world.railClock
     // The player's horn is heard by people in the road; and what people make of the riding is said (people/reactions.ts).
     if (liveHorn.at !== heardHorn.current) {
@@ -1613,6 +1596,9 @@ export function Traffic({
     </>
   )
 }
+
+/** Everything within the detailed models' reach of the camera (and its margin), and this many metres more, drives properly (trafficLogic.ts' `chooseModes`). */
+const ALWAYS_SLACK = 2
 
 const viewDirection = new THREE.Vector3()
 /** Half the camera's view across is widened by this, in radians, so what's just off the edge of the screen counts as seen. */

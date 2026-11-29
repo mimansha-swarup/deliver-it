@@ -12196,12 +12196,19 @@ hovering there went back and forth, changing model and jumping each time. Now:
 - **A margin and a pause**: onto its rails only past 48 m (`RAIL.alwaysUntil`), and no change again
   for 1.5 s unless it must (`RAIL.settle`). The most changes for one vehicle in 10 s went from 6 to 2:
   once on the way in, once on the way out.
-- **Each change in place.** Off its rails it steps back along its lane to about where its stand-in
-  was drawn (`stepBackToDrawn`); onto them it goes on ahead by its speed times the drawing delay, and
-  its stand-in's path starts as one it has been coming along at that speed (`writeRails`), where it
-  used to start still and stop for that moment. The delay is 0.14 s (`RAIL.drawnBehind`). Measured
-  frame by frame, the drawn jump at a change against the distance it should have gone: 0.18 to 0.23 m
-  at the median and about 1 m at most, at 40 to 50 m off; on every other frame, 90% within 2 cm.
+- **Each change in place, and never at a change of model.** Still not good enough to look at, so
+  the stand-ins are no longer drawn behind: each is carried on from its newest step at its speed, and
+  when a step disagrees with where it was drawn, the difference is kept and fades over 0.2 s
+  (`railDrawnAt`, the same sum in the shader and in trafficLogic.ts): never a jump, only a glide. Off
+  its rails a vehicle is set down exactly where its stand-in was drawn (`setDownWhereDrawn`); onto
+  them, its stand-in starts where the model was. And everything within the detailed models' reach of
+  the camera, and 2 m more (8 more to go back), drives properly, so a vehicle changes over only
+  where it's a stand-in either way: the detailed model and the stand-in no longer swap at that
+  moment. Measured frame by frame: at a change, 0.26 to 0.28 m from where it should be at the median
+  and 0.53 m at most, at 45 to 69 m off (it was up to 1.5 m, at 40 m, with the model swapping); on
+  every other frame 90% within 2 cm. More drive properly on Hosur Road (33 to 45 of 80): traffic AI
+  0.51 to 0.63 ms a frame on High against main's 0.34 to 0.39, the whole frame 4.5 to 4.9 ms
+  against 4.6 to 5.1; on Low 0.24 against 0.14 to 0.16.
 
 **The road ahead, faded in.** On a long straight road nothing out of sight is ahead, and the stretch in
 front of a player standing on Hosur Road emptied. A third of the vehicles put back out may now go in
@@ -12243,8 +12250,8 @@ Not done, or not as asked:
   title screen (where the planning and the parts' heaviest shapes are done) it's 5.5 to 6.3 s.
   Under 8 s pressed at once needs the planning off the main thread (a worker) or kept between
   visits; neither is done.
-- A vehicle changing between its stand-in and its model still moves up to a metre in that frame,
-  and the stand-in swaps for the detailed model there (40 to 48 m off).
+- A vehicle changing between its stand-in and its model still moves a quarter of a metre in that
+  frame (its last step's speed against its own), 45 to 70 m off.
 - Hosur Road and Agara start far fuller than asked (20 to 29 within 30 m, 55 to 74 within 75 m): the busiest roads take
   most of the share. Not thinned.
 - The crash on a borrowed motorbike, and a bus driven into parked scooters, weren't played: the

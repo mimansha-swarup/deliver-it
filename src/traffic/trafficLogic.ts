@@ -515,6 +515,8 @@ export type Vehicle = Mover & {
   fileShift: number
   /** Not put back on the road before this, on the world's `railClock`: it found no place last time. */
   retryAt?: number
+  /** What its last step on rails left to draw it by (Traffic.tsx' `writeRails`). */
+  railDraw?: RailDraw
   /** When it last went onto its rails or off them, on the `railClock` (`RAIL.settle`). */
   modeAt?: number
   /** Put back on the road where the camera could see it, at this time on the `railClock`: it fades in over `NEAR.fade` seconds. */
@@ -3207,7 +3209,7 @@ function stepDrivers(world: TrafficWorld, rider: ScooterState, dt: number) {
  */
 const BUNCH = { chance: 0.6, most: 4, gap: 5, gapNimble: 2.2, sideLanes: 1.3, awayShare: 0.3 }
 
-export const RAIL = { fullWithin: 120, fullUntil: 135, always: 40, alwaysUntil: 48, settle: 1.5, drawnBehind: 0.14, every: 0.1, most: 0.25, look: 28, spawns: 6, patience: 3, stuck: 40 }
+export const RAIL = { fullWithin: 120, fullUntil: 135, alwaysMargin: 8, settle: 1.5, carryMost: 0.25, fixFade: 0.2, every: 0.1, most: 0.25, look: 28, spawns: 6, patience: 3, stuck: 40 }
 /** Where a two-wheeler on rails goes to filter past standing traffic: between the lanes, or along the kerb. Sideways from its lane, in metres (left is positive). */
 const RAIL_LINES = [-1.5, 0.9]
 /** People further than `from` metres from the player are stepped `1 / every` times a second, and only walk along: no crossing, no stepping aside. */
@@ -3254,34 +3256,47 @@ function putOnRails(world: TrafficWorld, vehicle: Vehicle) {
   vehicle.railSpeed = vehicle.speed
   vehicle.railStamp = world.railClock
   if (vehicle.pusher) world.physics.hidePusher(vehicle.pusher)
-  // Its stand-in is drawn `RAIL.drawnBehind` behind it, already moving at its speed (Traffic.tsx'
-  // `writeRails`): it goes on ahead by that much, so the stand-in takes over where the detailed
-  // model was. Along its own lane only. (Started still where it was, it stopped for that moment.)
-  const ahead = vehicle.speed * RAIL.drawnBehind
-  const lane = world.roadLanes[vehicle.lane]
-  if (lane && ahead > 0.05 && vehicle.along + ahead < lane.length) {
-    vehicle.along += ahead
-    vehicle.x += lane.forwardX * ahead
-    vehicle.z += lane.forwardZ * ahead
-  }
+}
+
+/** What a vehicle's last step on rails left to draw it by (Traffic.tsx' `writeRails`): see `railDrawnAt`. */
+export type RailDraw = { stamp: number; x: number; z: number; heading: number; speed: number; fixX: number; fixZ: number }
+
+/**
+ * Where a vehicle on rails is drawn at `clock`: from its newest step carried on along its length at
+ * its speed (at most `RAIL.carryMost` seconds' worth), plus a correction fading over `RAIL.fixFade`
+ * seconds, the difference when the step came between where it was drawn and where the step put it.
+ * The shader does the same (Traffic.tsx' `RAILS_SEEN_THROUGH`).
+ */
+export function railDrawnAt(draw: RailDraw, clock: number): [number, number] {
+  const age = Math.max(0, clock - draw.stamp)
+  const carried = draw.speed * Math.min(age, RAIL.carryMost)
+  const fix = Math.exp(-age / RAIL.fixFade)
+  return [draw.x + Math.sin(draw.heading) * carried + draw.fixX * fix, draw.z + Math.cos(draw.heading) * carried + draw.fixZ * fix]
 }
 
 /**
- * Off its rails, a vehicle steps back to about where its stand-in was drawn (`RAIL.drawnBehind`, less
- * half a step, behind its last step: Traffic.tsx' `writeRails`), so the detailed model takes over
- * where the stand-in was and not a metre or two on. Along its own lane only, never back past its start.
+ * Off its rails, a vehicle is set down exactly where its stand-in was drawn this moment, its place
+ * along its lane with it: the model takes over there, with no jump. It finds its line again by steering.
  */
-function stepBackToDrawn(world: TrafficWorld, vehicle: Vehicle) {
-  const back = (vehicle.railSpeed ?? vehicle.speed) * (RAIL.drawnBehind - RAIL.every / 2)
-  if (!(back > 0.05) || vehicle.along <= back) return
+function setDownWhereDrawn(world: TrafficWorld, vehicle: Vehicle) {
+  const draw = vehicle.railDraw
+  if (!draw) return
+  const [x, z] = railDrawnAt(draw, world.railClock)
+  if (Math.hypot(x - vehicle.x, z - vehicle.z) > 6) return
   const lane = world.roadLanes[vehicle.lane]
-  vehicle.along -= back
-  vehicle.x -= lane.forwardX * back
-  vehicle.z -= lane.forwardZ * back
+  const along = vehicle.along + (x - vehicle.x) * lane.forwardX + (z - vehicle.z) * lane.forwardZ
+  if (along < 0 || along > lane.length) return
+  vehicle.along = along
+  vehicle.x = x
+  vehicle.z = z
 }
 
 /** Chooses who drives properly: the nearest `cap`, and whoever must (see `RAIL`). */
-function chooseModes(world: TrafficWorld, active: Vehicle[], at: { x: number; z: number }, cap: number) {
+function chooseModes(world: TrafficWorld, active: Vehicle[], at: { x: number; z: number }, cap: number, alwaysWithin: number) {
+  // Everything the camera sees in its detailed model drives properly (`alwaysWithin`, from the camera,
+  // with `RAIL.alwaysMargin` more before it goes back): a stand-in and the detailed model never swap
+  // at the moment a vehicle changes over, only where the level of detail does (vehicleLod.ts).
+  const eye = world.view.known ? world.view : at
   const { order, away } = world
   const count = active.length
   for (let i = 0; i < count; i++) {
@@ -3311,16 +3326,17 @@ function chooseModes(world: TrafficWorld, active: Vehicle[], at: { x: number; z:
     // Still fading in where it was put out in view (`NEAR.fade`), it stays a stand-in: the near model has no fade.
     const fading = vehicle.fadeFrom !== undefined && world.railClock - vehicle.fadeFrom < NEAR.fade
     const must = needsDriving(vehicle)
-    // Each way, a vehicle goes over a little further out than it comes back (`always`, `alwaysUntil`;
+    // Each way, a vehicle goes over a little further out than it comes back (`alwaysWithin`, `alwaysMargin`;
     // `fullWithin`, `fullUntil`), and not again for `settle` seconds unless it must: at 40 m with no
     // margin, 45 vehicles in 10 s went back and forth on Hosur Road, each time changing model and place.
-    let proper = must || (!fading && (distance < (vehicle.rail ? RAIL.always : RAIL.alwaysUntil) || (full < cap && distance < (vehicle.rail ? RAIL.fullWithin : RAIL.fullUntil))))
+    const seen = Math.hypot(vehicle.x - eye.x, vehicle.z - eye.z)
+    let proper = must || (!fading && (seen < (vehicle.rail ? alwaysWithin : alwaysWithin + RAIL.alwaysMargin) || (full < cap && distance < (vehicle.rail ? RAIL.fullWithin : RAIL.fullUntil))))
     if (!must && proper === vehicle.rail && world.railClock - (vehicle.modeAt ?? -Infinity) < RAIL.settle) proper = !vehicle.rail
     if (proper) {
       full++
       if (vehicle.rail) {
         driveProperly(vehicle)
-        stepBackToDrawn(world, vehicle)
+        setDownWhereDrawn(world, vehicle)
         vehicle.modeAt = world.railClock
       }
     } else {
@@ -3771,6 +3787,8 @@ export function stepTraffic(
   dt: number,
   /** How many vehicles may drive properly at once (see `RAIL`). */
   fullCap = 20,
+  /** Within this of the camera everything drives properly, whatever the cap: the detailed models' reach and a little (Traffic.tsx). */
+  alwaysWithin = 40,
 ) {
   const { roadLanes, walkLanes, random } = world
   const rules = TRAFFIC_RULES
@@ -3805,7 +3823,7 @@ export function stepTraffic(
   const tick = world.modeIn <= 0
   if (tick) {
     world.modeIn = RAIL.every
-    chooseModes(world, activeVehicles, at, fullCap)
+    chooseModes(world, activeVehicles, at, fullCap, alwaysWithin)
   }
   let spawnsLeft = tick ? RAIL.spawns : 0
   // Traffic up on the flyovers and on the ground never meet: each deals only with its own level,
