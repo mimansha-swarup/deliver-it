@@ -34,7 +34,7 @@ export function HailMarker() {
   })
 
   return (
-    <group ref={group} visible={false}>
+    <group ref={group} visible={false} name="hail-marker">
       <mesh ref={ring} position={[0, 0.12, 0]} rotation={[-Math.PI / 2, 0, 0]}>
         <ringGeometry args={[0.9, 1, 40]} />
         <meshBasicMaterial color={COLOR} transparent opacity={0.85} side={DoubleSide} depthWrite={false} fog={false} />

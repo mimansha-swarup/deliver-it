@@ -518,7 +518,7 @@ export function Scooter({
     </group>
     {/* The delivery box knocked off its rack by a crash, tumbling in the road until the rider is back up. */}
     {ownScooter && (
-      <group ref={looseBox} visible={false}>
+      <group ref={looseBox} visible={false} name="loose-delivery-box">
         <group position={[-boxCentre.x, -boxCentre.y, -boxCentre.z]}>
           <mesh geometry={parts.box} material={materials.box} />
           <BoxLogos bounds={boxBounds} />
