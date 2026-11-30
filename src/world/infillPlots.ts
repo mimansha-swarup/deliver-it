@@ -1,5 +1,5 @@
 import { addFootprint, addPost, isNearBuilding, type CollisionWorld } from './collision'
-import { replaySolids, type Solid } from './planBake'
+import { replaySolids, roundTo, type Solid } from './planBake'
 import type { BuildingFeature, LineFeature, PolygonFeature } from './mapData'
 import { isClearOfRoads, type RoadIndex, type RoadPiece } from './props'
 import type { ConstructionSite } from './sitePlacement'
@@ -157,13 +157,16 @@ export function fillEmptyPlots(
   }
   const infill: Infill = { buildings: [], sites: [], parkedCars: [], hoardings: [], pumps: [], shrines: [], parks: [], solids: [] }
   // Each solid thing it places, kept in order as well as added (planBake.ts replays them).
+  // Rounded to the millimetre as they're added, as the planned result keeps them (planBake.ts' `roundPlan`).
   const footprint = (corners: GroundPoint[]) => {
-    infill.solids.push(['footprint', corners])
-    addFootprint(collisions, corners)
+    const rounded = corners.map(([x, z]) => [roundTo(x, 1e3), roundTo(z, 1e3)] as GroundPoint)
+    infill.solids.push(['footprint', rounded])
+    addFootprint(collisions, rounded)
   }
   const post = (x: number, z: number, radius: number) => {
-    infill.solids.push(['post', x, z, radius])
-    addPost(collisions, x, z, radius)
+    const rounded = [roundTo(x, 1e3), roundTo(z, 1e3), roundTo(radius, 1e3)] as const
+    infill.solids.push(['post', ...rounded])
+    addPost(collisions, ...rounded)
   }
   filled.set(buildings, infill)
 

@@ -1,5 +1,5 @@
 import { markLoad } from '../dev/loadTimeline'
-import { BAKE_WAIT, bakeTooLate, loadPlanBake, type PlanBake } from './planBake'
+import { loadPlanBake, waitForPlanBake, type PlanBake } from './planBake'
 import { fetchPackedData, fetchPackedJson } from '../game/packedData'
 import { waitForPreloadedMap } from '../game/preload'
 import { classifyBuildings, type BuildingKind } from './buildingKinds'
@@ -193,7 +193,8 @@ async function fetchMapData(): Promise<MapData> {
   const extraBuildings = fetchExtra(EXTRA_BUILDINGS_URL)
   const extraWorship = fetchExtra(EXTRA_WORSHIP_URL)
   const transit = fetchExtra(TRANSIT_URL)
-  const bake = loadPlanBake()
+  // The planned city: already coming down since the page opened (game/preload.ts); this is the same download.
+  void loadPlanBake()
   // The page's loader is usually downloading it already. Otherwise, download it here.
   const preloaded = await waitForPreloadedMap()
   markLoad('map downloaded')
@@ -208,11 +209,8 @@ async function fetchMapData(): Promise<MapData> {
   const data = sortFeatures([...features, ...(await extraBuildings), ...(await extraWorship)])
   data.barriers = cutOutRestricted(await barriers, data.restricted)
   data.transit = await transit
-  // The planned city is waited for a little at most (`BAKE_WAIT`): later than that, it's quicker to plan here.
-  data.bake = await Promise.race([bake, new Promise<null>((done) => setTimeout(() => {
-    bakeTooLate()
-    done(null)
-  }, BAKE_WAIT))])
+  // The planned city is waited for while that's still quicker than planning here (planBake.ts' `waitForPlanBake`).
+  data.bake = await waitForPlanBake()
   markLoad(data.bake ? 'map read, with the planned city' : 'map read')
 
   const buildingKinds: Partial<Record<BuildingKind, number>> = {}
