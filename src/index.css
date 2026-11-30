@@ -3115,6 +3115,94 @@ body,
   cursor: pointer;
 }
 
+/* The Petrol list on the full map (FullMap.tsx): a button top left, the nearest bunks under it. */
+.full-map-fuel {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 300px;
+}
+
+.full-map-fuel-button {
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 999px;
+  color: #0e1116;
+  background: #f6b32b;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.full-map-fuel-button kbd {
+  padding: 0 6px;
+  border-radius: 5px;
+  color: #f6b32b;
+  background: #0e1116;
+  font: inherit;
+  font-size: 11px;
+}
+
+.full-map-fuel-list {
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  border-radius: 14px;
+  background: rgb(15 17 21 / 92%);
+}
+
+.full-map-fuel-list button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 10px;
+  color: #f4f1e8;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.full-map-fuel-list button:hover,
+.full-map-fuel-list button:focus-visible {
+  background: rgb(244 241 232 / 14%);
+  outline: none;
+}
+
+.full-map-fuel-swatch {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.full-map-fuel-name {
+  flex: 1;
+}
+
+.full-map-fuel-away {
+  color: rgb(244 241 232 / 65%);
+  font-variant-numeric: tabular-nums;
+}
+
+.full-map-fuel-none {
+  padding: 8px 10px;
+  color: rgb(244 241 232 / 65%);
+  font-size: 13px;
+}
+
 .full-map-close {
   position: absolute;
   top: 14px;
@@ -5945,4 +6033,14 @@ body,
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   transform: translateX(-50%);
+}
+
+/* A bunk's brand colour in the phone's Petrol list (phoneApps.tsx' Maps). */
+.app-fuel-swatch {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 4px;
+  border-radius: 50%;
+  vertical-align: middle;
 }

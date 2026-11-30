@@ -1,9 +1,10 @@
 import { create } from 'zustand'
+import { isDebug } from '../dev/spawn'
 import { useGameStore } from './gameStore'
 import { refreshHandling } from './upkeep'
 import { abandonVehicle, driveVehicle, hailVehicle, parkedNear, standInForParked, vehicleNear, type TrafficWorld, type Vehicle, type VehicleKind } from '../traffic/trafficLogic'
 import { FOOT, type ScooterState } from '../vehicle/ScooterController'
-import { applyVehicle } from '../vehicle/tuning'
+import { applyVehicle, tuning } from '../vehicle/tuning'
 import { removeSmallSolidAt, type CollisionWorld } from '../world/collision'
 import type { StiltVehicle } from '../world/houseKit'
 import { STREET_CAR_MODELS } from '../world/streetParking'
@@ -41,6 +42,9 @@ export const borrow = {
   collisions: null as CollisionWorld | null,
 }
 
+// Debug: what's borrowed and the handling in use, for scripts (scripts/explore_check.mjs) to read with ?debug.
+if (isDebug()) Object.assign(window, { __deliverItBorrow: borrow, __deliverItTuning: tuning })
+
 /** For the screen: the borrowed vehicle's name, or null on the rider's own. */
 export const useBorrow = create<{ name: string | null }>(() => ({ name: null }))
 
@@ -55,6 +59,18 @@ const KERB_REACH = { car: 3.6, bike: 2.6 }
 /** Which of the traffic's two-wheelers is drawn as a scooter (Traffic.tsx' bikeShapeOf): the one a parked scooter turns into. */
 export const bikeShape = (tint: number) => Math.floor(tint * 997) % 3
 const isScooterShape = (vehicle: Vehicle) => bikeShape(vehicle.tint) === 1
+/** The one waved down is got into with F from this far off its side, in metres: further than `HAIL_REACH`, as it may stop a little way on. */
+const WANTED_REACH = 8
+
+/** How far a point is from a vehicle's side: from its middle line, less half its width (as `vehicleNear` measures). */
+function sideGap(vehicle: Vehicle, x: number, z: number): number {
+  const forwardX = Math.sin(vehicle.heading)
+  const forwardZ = Math.cos(vehicle.heading)
+  const spine = Math.max(0, vehicle.halfLength - vehicle.radius)
+  const along = Math.max(-spine, Math.min(spine, (x - vehicle.x) * forwardX + (z - vehicle.z) * forwardZ))
+  return Math.hypot(x - (vehicle.x + forwardX * along), z - (vehicle.z + forwardZ * along)) - vehicle.radius
+}
+
 /** One waved down is forgotten when the rider is this far from it. */
 const GIVE_UP = 30
 
@@ -134,6 +150,12 @@ export function driveOffer(state: ScooterState): { text: string; run: () => void
   }
   if (!borrow.world || !canUseAnyVehicle()) return null
   const world = borrow.world
+  // The one they waved down, standing empty for them: got into from where they stand (`WANTED_REACH`),
+  // as it may have stopped a few metres on from them, waved at as it went by.
+  const wanted = borrow.wanted
+  if (wanted && wanted.taken === 'empty' && wanted.lane !== -1 && sideGap(wanted, rider.x, rider.z) < WANTED_REACH) {
+    return { text: CLASS_OF[wanted.kind] === 'twoWheeler' ? 'Get on' : 'Get in', run: () => takeVehicle(state, wanted) }
+  }
   const vehicle = vehicleNear(world, rider.x, rider.z, HAIL_REACH, borrow.count)
   // Or one parked: a scooter standing loose, or a car or bike in the rows along the kerb.
   const parked = vehicle ? null : parkedNear(world, rider.x, rider.z, PARKED_REACH)

@@ -1,4 +1,5 @@
 import { HailMarker } from './HailMarker'
+import { RoadsideMechanic } from './RoadsideMechanic'
 import { useEffect, useRef, type ReactNode } from 'react'
 import type { Group } from 'three'
 import { FollowCamera } from '../camera/FollowCamera'
@@ -87,6 +88,7 @@ export function Player({ stores, collisions, deckCollisions, graph, traffic, sur
       <DoorMarker />
       <HomeMarker />
       <HailMarker />
+      <RoadsideMechanic scooter={scooterState} collisions={collisions} />
       <PhotoCamera />
       <RemoteRiders collisions={collisions} />
       <Unstuck scooter={scooterState} traffic={traffic} />

@@ -12273,3 +12273,132 @@ Not done, or not as asked:
 - The crash on a borrowed motorbike, and a bus driven into parked scooters, weren't played: the
   box and the bigger pusher were checked by their code and the hatchback's measurement.
 - Medium wasn't measured.
+
+## 2026-11-29: Entry 281, the load in 8 s, stand spots for talks, the Explore check, petrol on the map, and the mechanic
+
+The traffic-near-and-load branch is merged (#9). The explore-borrow-fixes branch (#8) is closed
+without merging: #9 made the same fixes its own way. Its automated check came across on its own.
+
+**The Explore check** (scripts/explore_check.mjs, from #8, read against this code). It waves down a
+car, an auto, a bus and a bike and takes a parked car and a parked bike. It drives each into a wall,
+into traffic, into a kerbside row and into a parked scooter, watching every frame that nothing ends
+up inside anything. Then it checks the box on the rider's own scooter and on a Garage vehicle. To
+run here it needed debug hooks (`__deliverItBorrow`, `__deliverItTuning`), the hail marker and the
+loose box named, and no "Waving down…" line (#9 has the marker only). It found three things, all fixed:
+- A car waved at a moment late stood 6.7 m on, past the 6 m that "Drive" reaches, and F did
+  nothing: F now gets into the one waved down from 8 m (`WANTED_REACH`, game/borrow.ts).
+- A borrowed bike went 0.93 m into a traffic bike. The script set the rider straight behind a
+  vehicle that had gone onto its rails less than 1.5 s before, and was held there by the pause on
+  changing over. Anything within 25 m of the rider now drives properly at once (`RAIL.mustWithin`).
+- A change of vehicle in the Garage mid-crash left the box "loose" (not drawn on the new one, but
+  lying in the road again on the scooter): any change of vehicle now puts it back (`putBoxBack`).
+
+Last full run, then the parts re-run after the fixes: 59 of 62 passed, then 24 of 24 (the car and the
+bike, twice) and 18 of 18 (own scooter and Garage). What's left failing is the script's own setup:
+no moving car came by in time once, and once the nearest parked thing to the car was a kerbside bike.
+
+**The load in 8 s.** The review measured 10.5 s on 27th Main and 12.2 s on Hosur Road (pressing
+Explore at once). Profiled again, the planning was 4.8 s of it, the parts 3 s, and the wait under the
+cover after the ride starts 1.5 to 2 s.
+- **The first steps of planning are done ahead and shipped** (world/planBake.ts): the buildings set
+  back from the roads, the ground-floor shops and the empty plots built on. They come out the same
+  every time for the same map and rules. They were 2 s of the load: now 0.25 s (reading the result
+  and putting infill's solids back). The result (public/data/hsr-plan.json, 7.4 MB, 1.9 MB gzipped,
+  fetched beside the map) is made by the game itself (`?bakeplan`, scripts/bake_plan.mjs). It carries
+  a fingerprint of what made it (`__PLAN_HASH__`, vite.config.ts): the source of those steps and
+  everything they import, World.tsx's text, and the map's files. Unless it matches this build's,
+  the game plans them itself, as before, and says so in the console. **After changing any of
+  those, run the script and build again.** It isn't waited for more than 1.5 s after the map: on a
+  slow connection, planning is quicker. `?check` gives the same two checksums with it and without.
+  The house kit's plan was tried too: 0.8 s more, but 7 MB more to download, so it isn't shipped.
+- **Smaller:** the flyovers' headroom check skips pairs and points too far apart to meet (half a
+  second, exact). The pavers' pictures are 512 px, not 1024. Colours are parsed once. Each deck
+  stretch is placed by one matrix.
+- **The cover** lifts within half a second of the ride starting (it waited up to two for 55 frames a
+  second, which a laptop on battery never reaches), two frames after Prewarm (four).
+- **Tried and taken out:** each part hidden until its shaders compiled in the background. The compiles
+  only moved later: 9.4 to 14 s.
+
+| Explore pressed at once, here (headless, on battery) | main (#9 merged) | now |
+| --- | --- | --- |
+| 27th Main, to the cover lifting | 10.4, 10.5 s | 7.4, 7.5 s |
+| 27th Main, to the cover gone | 10.9, 11.1 s | 7.97, 8.06 s |
+| Hosur Road, to the cover lifting | 10.8, 10.8 s | 7.5, 7.5 s |
+| Hosur Road, to the cover gone | 11.3, 11.4 s | 8.09, 8.14 s |
+
+The cost: the cover now lifts while the nearest streets are still being built, so the first second
+runs at 14 to 18 frames a second on this laptop on battery (main hid that behind 1.7 to 2 s more of cover).
+
+**Talk stand spots.** A talk now has the rider walk the step or two to stand 1.2 m in front of the
+person (TalkSpots.tsx's `standSpot`), and turn to them. "In front" is the way the person faces: out to
+the street for the chai anna. If that's in a wall or a counter, the spot turns round to either side.
+The two-shot is framed on that spot. Before, the talk happened wherever the rider had walked up,
+once behind the chai stall's counter. Checked: from behind the chai anna, the rider ended 1.2 m out
+on the footpath, facing him, on clear ground.
+
+**Petrol on the map** (asked meanwhile). The full map marks each bunk with a pump in its brand's
+colour. A Petrol list (the button, or P while the map is open; the phone's P waits meanwhile) gives
+the six nearest and how far. One picked is shown on the map and, with no order on, becomes the
+waypoint, at the road in front of its forecourt. Seen: from 27th Main, Surya Fuels at 850 m, the
+route drawn to it.
+
+**Cyclists' heads** (asked meanwhile). The traffic's cyclist had no head. With no helmet given, the
+head was dropped as "under the helmet" anyway. A seated rider can now ride bare-headed (`bareHead`),
+and the cyclist does.
+
+**The mechanic, seen** (asked meanwhile). Called to a breakdown, the roadside mechanic walks up the
+road in blue overalls with a red toolbox (vehicle/RoadsideMechanic.tsx). He sets the box down at the
+vehicle's side and works at it, one arm busy, until it runs again, then walks off. He services it
+while he's at it, so "Service due" goes from the screen. It takes 10 s from the call (it was 4, and
+only a message). Seen in the career: the card, him at the scooter's side, then the service clock at
+0 and the label gone.
+
+Not done, or not as asked:
+- The load is 8.0 to 8.1 s to the cover gone (7.4 to 7.5 s to its lifting) on this laptop. On a
+  slower one it will be over 8. The rest of the planning (2.8 s, the house kit 0.8 s of it) and the
+  parts (3 s, shaders 0.6 s) are still on the way when Explore is pressed at once.
+- The first second after the cover lifts is rough, as above.
+- The planned city has to be made again (scripts/bake_plan.mjs) whenever its fingerprint changes,
+  World.tsx included. Forgotten, nothing breaks: the load is just 2 s longer.
+- The mechanic doesn't crouch (people here have no such pose): he works standing.
+
+## 2026-11-30: Entry 282, a smooth start, F and G side by side, petrol on the phone
+
+The review of #10, on a laptop on battery: 9.7 s to load, then about 2 s at 9 to 14 frames a second,
+with a 450 ms frame, while the controls were already live. A smooth start beats a cover that lifts a
+second sooner.
+
+**The cover waits for a smooth game** (ui/LoadingScreen.tsx's `SETTLE`). It lifts once the last half
+second has run at 30 frames a second or better, with no frame over 70 ms, the streets in reach all
+built and the automatic resolution settled; never sooner than half a second and never later than two
+seconds after the ride starts. 30 is what a laptop saving its battery is held to.
+- **Everything in reach builds behind it.** The streamed parts and the house kit used to build the
+  squares right round the rider behind the cover and the rest at a small share of each frame once
+  riding: that rest was the first seconds' slow frames. While covered, every square in reach now
+  gets a big share (`COVERED_BUDGET`, 40 ms), and each part says when it has some left
+  (`setStreamWaiting`, game/launch.ts), which the cover waits for.
+- **The traffic runs from the ride's start.** It was held where it was put until the cover went, so
+  its first steps (every vehicle near the rider taking to the road properly) landed in the first
+  frames of riding. They're behind the cover now.
+
+scripts/first_seconds.mjs measures the load and the frames of the first two seconds after the cover lifts.
+
+| Explore pressed at once, here (headless, on battery) | before | now |
+| --- | --- | --- |
+| 27th Main, to the cover lifting | 7.7, 8.0 s | 8.9, 9.0 s |
+| 27th Main, first 2 s: frames a second, longest frame | 57, 33 ms | 60, 17 ms |
+| Hosur Road, to the cover lifting | 7.1, 7.1 s | 8.9, 9.3, 9.4, 9.5 s |
+| Hosur Road, first 2 s: frames a second, longest frame | 51 to 52, 50 to 67 ms | 60, 17 ms |
+
+The load to riding is a second longer, and the first seconds are smooth. One Hosur Road run in six
+took 15.9 s, the laptop busy elsewhere for a moment; it didn't come again in four more.
+
+**F and G side by side.** Beside their own vehicle with one off the street in reach too, the rider
+was offered only "F · Get on". Now both show: F · Get on (their own) and G · Drive (the other), a new
+key (`driveStreet`, rebindable). G does what F does away from their own: drives a parked one, or
+waves down a passing one.
+
+**Petrol on the phone.** The phone's Maps app has the Petrol list too: the six nearest bunks, with
+their brand colour and distance; a tap sets the waypoint to the road in front of the forecourt.
+Saved places are one of each kind (home, the nearest dark store, the nearest chai stall), not five
+chai stalls in a row.

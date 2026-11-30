@@ -56,7 +56,12 @@ export const UPKEEP = {
    */
   breakdownPerKm: { ok: 0.004, due: 0.02, overdue: 0.09 },
   breakdownFreeKm: 1.5,
-  mechanic: { price: 180, seconds: 4 },
+  /**
+   * The roadside mechanic: his price, and how long from the call until it runs again, in seconds: he
+   * walks up from down the road (`arrive`) and works on it beside the rider (vehicle/RoadsideMechanic.tsx).
+   * He services it while he's at it, so it's no longer due.
+   */
+  mechanic: { price: 180, seconds: 10, arrive: 4.5 },
   /** Towed to the Garage and mended there, when a rental is taken instead. */
   tow: 150,
 }
@@ -81,8 +86,8 @@ type Upkeep = {
   sinceBreakdown: number
   /** Calls the roadside mechanic: paid now, mended in a few seconds. The reason it can't, or null. */
   callMechanic: () => string | null
-  /** Mended without the mechanic: towed to the Garage as a rental takes its place (`charge`), or by the rental company. */
-  mend: (charge: number, word: string) => void
+  /** Mended: by the roadside mechanic, who services it too (`serviced`); or towed to the Garage as a rental takes its place (`charge`), or by the rental company. */
+  mend: (charge: number, word: string, serviced?: boolean) => void
   /** Counts the metres just ridden: empties the tank, adds to the service clock, and says what needs saying. */
   drive: (id: VehicleId, metres: number, seconds: number) => void
   /** Fills up (as much as the wallet allows). The reason it can't, or null once paid for. */
@@ -136,17 +141,20 @@ export const useUpkeep = create<Upkeep>()(
         game().raviSays(`A mechanic is on his way to your ${VEHICLES[broken.id].name}: ${broken.fault}. ₹${UPKEEP.mechanic.price}. Stay with it.`)
         window.setTimeout(() => {
           if (!get().broken?.mending) return
-          get().mend(0, 'The mechanic has it running again')
+          get().mend(0, 'The mechanic has it running again, and serviced', true)
         }, UPKEEP.mechanic.seconds * 1000)
         return null
       },
 
-      mend: (charge, word) => {
+      mend: (charge, word, serviced = false) => {
         const broken = get().broken
         if (!broken) return
         if (charge > 0) game().fine(`Tow and repair · ${VEHICLES[broken.id].name}`, charge, '')
-        const next = { fuel: get().fuel, sinceService: get().sinceService, broken: null }
-        set({ broken: null, sinceBreakdown: 0 })
+        // Serviced by the mechanic: its service clock starts again, and "Service due" goes from the screen.
+        const sinceService = serviced ? { ...get().sinceService, [broken.id]: 0 } : get().sinceService
+        if (serviced) for (const state of ['due', 'overdue']) told.delete(`${state} ${broken.id}`)
+        const next = { fuel: get().fuel, sinceService, broken: null }
+        set({ broken: null, sinceBreakdown: 0, sinceService })
         applyToHandling(next, game().vehicleId)
         const overdue = serviceState(get().sinceService[broken.id] ?? 0) !== 'ok'
         game().raviSays(`${word}: the ${VEHICLES[broken.id].name}${charge > 0 ? `, ₹${charge}` : ''}.${overdue ? ' Get it serviced, maga, or it will happen again.' : ''}`)

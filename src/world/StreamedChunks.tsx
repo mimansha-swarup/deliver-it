@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef } from 'react'
-import { NEAR_BUDGET, setNearWaiting } from '../game/launch'
+import { COVERED_BUDGET, NEAR_BUDGET, setNearWaiting, setStreamWaiting, useLaunch } from '../game/launch'
 import { QUALITY_PRESETS } from '../game/qualitySettings'
 import { useGameStore } from '../game/gameStore'
 import { timedFrame } from '../dev/frameTimes'
@@ -57,7 +57,10 @@ export function StreamedChunks({ keys, build, layers, reach = Infinity }: { keys
   const id = useId()
   useEffect(() => {
     setNearWaiting(id, true)
-    return () => setNearWaiting(id, false)
+    return () => {
+      setNearWaiting(id, false)
+      setStreamWaiting(id, false)
+    }
   }, [id])
 
   // New squares or a new way of building them: start again.
@@ -117,16 +120,21 @@ export function StreamedChunks({ keys, build, layers, reach = Infinity }: { keys
       ;(missing ??= []).push({ ...square, distance })
     }
     seen.pending = false
-    const urgentBudget = useGameStore.getState().started ? NEAR_BUDGET.riding : NEAR_BUDGET.loading
+    // Under the cover, a big share of each frame for every square in reach (the cover waits for them all); once riding, a small one.
+    const covered = useLaunch.getState().covered
+    const urgentBudget = covered ? NEAR_BUDGET.loading : NEAR_BUDGET.riding
+    const farBudget = covered ? COVERED_BUDGET : BUILD_BUDGET
     let nearLeft = false
+    let anyLeft = false
     if (missing) {
       missing.sort((a, b) => a.distance - b.distance)
       for (const { key, distance } of missing) {
-        const budget = distance < URGENT_REACH ? urgentBudget : BUILD_BUDGET
+        const budget = distance < URGENT_REACH ? urgentBudget : farBudget
         if (performance.now() - frameClock.started > budget) {
           // Out of time this frame: carry on next frame.
           seen.pending = true
           nearLeft = distance < URGENT_REACH
+          anyLeft = true
           break
         }
         const meshes = build(key).map((geometry, index) => {
@@ -145,6 +153,7 @@ export function StreamedChunks({ keys, build, layers, reach = Infinity }: { keys
     }
 
     setNearWaiting(id, nearLeft)
+    setStreamWaiting(id, covered && anyLeft)
 
     // Show what's in reach, with each layer's current material. Only squares within the sun's
     // shadow range cast shadows: the rest are outside its shadow map, but would still be drawn into it.

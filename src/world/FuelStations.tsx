@@ -3,6 +3,7 @@ import { timedFrame } from '../dev/frameTimes'
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { liveSky } from '../game/livePlayer'
+import { mapPlaces } from '../game/mapMarkers'
 import { patchConcrete } from './groundShaders'
 import {
   CANOPY,
@@ -422,6 +423,20 @@ function updateGlow(faces: THREE.MeshStandardMaterial, lights: THREE.MeshStandar
  * underside lights up after dark. Three meshes for all of them.
  */
 export function FuelStations({ stations, tyreShops = [] }: { stations: FuelStation[]; tyreShops?: TyreShop[] }) {
+  // On the full map's Petrol list: each bunk, and the road in front of its forecourt to lead to.
+  useEffect(() => {
+    mapPlaces.fuel = stations.map((station) => ({
+      x: station.x,
+      z: station.z,
+      name: FUEL_BRANDS[station.brand].name,
+      color: FUEL_BRANDS[station.brand].primary,
+      roadX: station.x - station.outX * station.front,
+      roadZ: station.z - station.outZ * station.front,
+    }))
+    return () => {
+      mapPlaces.fuel = []
+    }
+  }, [stations])
   const geometries = useMemo(() => createStationGeometries(stations), [stations])
   const tyres = useMemo(() => {
     const solids: THREE.BufferGeometry[] = []

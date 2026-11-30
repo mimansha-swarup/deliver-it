@@ -49,7 +49,7 @@ export function BreakdownCard() {
         Your {spec.name} has {broken.fault}.
       </p>
       {broken.mending ? (
-        <p className="breakdown-note">The mechanic is at it…</p>
+        <p className="breakdown-note">The mechanic is on his way: stay with it…</p>
       ) : rented ? (
         <p className="breakdown-buttons">
           <button type="button" onClick={(event) => { useUpkeep.getState().mend(0, 'GaadiGo’s roadside van has mended it, no charge'); event.currentTarget.blur() }}>

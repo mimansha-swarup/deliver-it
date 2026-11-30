@@ -1,4 +1,5 @@
 import { markLoad } from '../dev/loadTimeline'
+import { BAKE_WAIT, loadPlanBake, type PlanBake } from './planBake'
 import { fetchPackedData, fetchPackedJson } from '../game/packedData'
 import { waitForPreloadedMap } from '../game/preload'
 import { classifyBuildings, type BuildingKind } from './buildingKinds'
@@ -34,6 +35,8 @@ export type BuildingFeature = PolygonFeature & {
 export type CivicUse = 'school' | 'hospital'
 
 export type MapData = {
+  /** The first steps of planning, done ahead and shipped with the game, when they fit this build and map (planBake.ts). */
+  bake?: PlanBake | null
   buildings: BuildingFeature[]
   roads: LineFeature[]
   footways: LineFeature[]
@@ -190,6 +193,7 @@ async function fetchMapData(): Promise<MapData> {
   const extraBuildings = fetchExtra(EXTRA_BUILDINGS_URL)
   const extraWorship = fetchExtra(EXTRA_WORSHIP_URL)
   const transit = fetchExtra(TRANSIT_URL)
+  const bake = loadPlanBake()
   // The page's loader is usually downloading it already. Otherwise, download it here.
   const preloaded = await waitForPreloadedMap()
   markLoad('map downloaded')
@@ -204,7 +208,9 @@ async function fetchMapData(): Promise<MapData> {
   const data = sortFeatures([...features, ...(await extraBuildings), ...(await extraWorship)])
   data.barriers = cutOutRestricted(await barriers, data.restricted)
   data.transit = await transit
-  markLoad('map read')
+  // The planned city is waited for a little at most (`BAKE_WAIT`): later than that, it's quicker to plan here.
+  data.bake = await Promise.race([bake, new Promise<null>((done) => setTimeout(() => done(null), BAKE_WAIT))])
+  markLoad(data.bake ? 'map read, with the planned city' : 'map read')
 
   const buildingKinds: Partial<Record<BuildingKind, number>> = {}
   for (const { kind } of data.buildings) buildingKinds[kind] = (buildingKinds[kind] ?? 0) + 1

@@ -150,9 +150,52 @@ function frameTalk(me: { x: number; z: number }, them: { x: number; z: number },
   liveShot.by = 'talk'
 }
 
-/** Turns a rider on foot to face whoever they're about to talk to, and gives back where that person stands. */
-function faceThem(state: ScooterState, them: { x: number; z: number }): { x: number; z: number } {
-  if (state.rider.phase === 'afoot') state.rider.heading = Math.atan2(them.x - state.rider.x, them.z - state.rider.z)
+/**
+ * Where the rider stands to talk to someone: `STAND.ahead` metres in front of them, the way they face
+ * (out to the street for the chai anna, beside the door; out of the shelter for the aunty), on ground
+ * that's clear: not in a wall, a counter or a stall. Where that isn't clear, the nearest clear place
+ * a little round to either side; for someone who faces no particular way (the guard), on the rider's
+ * side of them. The rider was talked to wherever they had walked up, once behind the chai stall's counter.
+ */
+const STAND = { ahead: 1.2, clear: 0.3, turns: [0, 0.5, -0.5, 1, -1, 1.57, -1.57], glide: 2.2 }
+type Stand = { x: number; z: number; them: { x: number; z: number }; arrived: boolean }
+
+function standSpot(them: { x: number; z: number }, facing: number | null, rider: { x: number; z: number }, collisions: CollisionWorld): { x: number; z: number } {
+  const base = facing ?? Math.atan2(rider.x - them.x, rider.z - them.z)
+  for (const turn of STAND.turns) {
+    const x = them.x + Math.sin(base + turn) * STAND.ahead
+    const z = them.z + Math.cos(base + turn) * STAND.ahead
+    if (!isNearBuilding(collisions, x, z, STAND.clear)) return { x, z }
+  }
+  // Nowhere clear in front: on the rider's side, where they came from, which they could stand on.
+  const away = Math.atan2(rider.x - them.x, rider.z - them.z)
+  const x = them.x + Math.sin(away) * STAND.ahead
+  const z = them.z + Math.cos(away) * STAND.ahead
+  return isNearBuilding(collisions, x, z, STAND.clear) ? { x: rider.x, z: rider.z } : { x, z }
+}
+
+/** A step of the rider on foot towards where they stand to talk, turning to the person: true once there. */
+function walkToStand(state: ScooterState, spot: Stand, step: number): boolean {
+  const rider = state.rider
+  const toX = spot.x - rider.x
+  const toZ = spot.z - rider.z
+  const left = Math.hypot(toX, toZ)
+  const move = Math.min(left, STAND.glide * step)
+  if (left > 0.01) {
+    rider.x += (toX / left) * move
+    rider.z += (toZ / left) * move
+  }
+  const wanted = Math.atan2(spot.them.x - rider.x, spot.them.z - rider.z)
+  rider.heading += Math.atan2(Math.sin(wanted - rider.heading), Math.cos(wanted - rider.heading)) * Math.min(1, step * 10)
+  return left <= 0.01
+}
+
+/** Sends a rider on foot to stand in front of whoever they're about to talk to (`standSpot`), and gives back where that person stands. */
+function goStandBy(state: ScooterState, them: { x: number; z: number }, facing: number | null, collisions: CollisionWorld, stand: { current: Stand | null }): { x: number; z: number } {
+  if (state.rider.phase === 'afoot') {
+    const spot = standSpot(them, facing, state.rider, collisions)
+    stand.current = { ...spot, them: { x: them.x, z: them.z }, arrived: false }
+  }
   return { x: them.x, z: them.z }
 }
 
@@ -205,6 +248,8 @@ export function TalkSpots({ scooter, world, stores, collisions, graph }: { scoot
   const talkingTo = useRef<Standing | null>(null)
   /** Where whoever is being talked to stands, for the two-shot, and whether the shot is this talk's to end. */
   const talkWith = useRef<{ x: number; z: number } | null>(null)
+  /** Where the rider goes to stand for this talk (`standSpot`), and whether they're there yet. */
+  const stand = useRef<Stand | null>(null)
   const framing = useRef(false)
   const riding = useRef<Standing | null>(null)
 
@@ -255,14 +300,19 @@ export function TalkSpots({ scooter, world, stores, collisions, graph }: { scoot
 
     // The two-shot: while a talk's card is up, rider and person side-on; back behind the rider when it goes.
     const card = useTalk.getState().card
+    // The rider walks across to stand in front of them, a step or two, and turns to them.
+    const spot = stand.current
+    if (card && spot && state.rider.phase === 'afoot' && walkToStand(state, spot, step) && !spot.arrived) stand.current = { ...spot, arrived: true }
     if (card && !framing.current && talkWith.current) {
-      frameTalk(me, talkWith.current, collisions)
+      // Framed on where the rider will stand, not where they walked up.
+      frameTalk(spot ?? me, talkWith.current, collisions)
       framing.current = true
     } else if (!card && framing.current) {
       if (liveShot.by === 'talk') liveShot.active = false
       framing.current = false
       talkWith.current = null
     }
+    if (!card) stand.current = null
 
     // A race against the clock: it runs every frame, so the seconds are true.
     const trial = talkLive.trial
@@ -292,8 +342,10 @@ export function TalkSpots({ scooter, world, stores, collisions, graph }: { scoot
     sinceAuto.current += delta
     if (since.current < CHECK_EVERY) return
     since.current = 0
-    // A talk the rider has ridden or walked away from is over.
-    keepTalkNear(me.x, me.z)
+    // A talk the rider has ridden or walked away from is over (measured from where they stand for it, not from on the way there).
+    const goingTo = stand.current
+    if (goingTo && !goingTo.arrived) keepTalkNear(goingTo.x, goingTo.z)
+    else keepTalkNear(me.x, me.z)
 
     // ---- The aunty's lift: there, and nearly stopped, she gets down, tips, and stands at the stop.
     const lift = talkLive.lift
@@ -384,14 +436,14 @@ export function TalkSpots({ scooter, world, stores, collisions, graph }: { scoot
       // In front of the rider, the talk comes first (E), before a door beside them (the chai stall's): out
       // of the corner of their eye it's still offered, second (Q).
       const ahead = away > 0.01 && ((one.person.x - me.x) * Math.sin(me.heading) + (one.person.z - me.z) * Math.cos(me.heading)) / away > FACING
-      setSpot(`talk:${one.key}`, reach ? { x: one.person.x, z: one.person.z, radius: TALK, priority: ahead ? 1 : -0.5, text: one.character.prompt, run: () => { talkingTo.current = one; talkWith.current = faceThem(scooter.current, one.person); openTalk(one.character) } } : null)
+      setSpot(`talk:${one.key}`, reach ? { x: one.person.x, z: one.person.z, radius: TALK, priority: ahead ? 1 : -0.5, text: one.character.prompt, run: () => { talkingTo.current = one; talkWith.current = goStandBy(scooter.current, one.person, one.heading, collisions, stand); openTalk(one.character) } } : null)
     }
     // The guard stands at the gate already (SocietyGate.tsx): a talk when there's no delivery to sign in (that spot outranks this one).
     const society = doorsteps.society
     const guard = characterAt('societyGate')
     if (society && guard) {
       const reach = open && Math.hypot(society.guard.x - me.x, society.guard.z - me.z) < 6
-      setSpot('talk:guard', reach ? { x: society.guard.x, z: society.guard.z, radius: 2.8, priority: -1, text: guard.prompt, run: () => { talkingTo.current = null; talkWith.current = faceThem(scooter.current, society.guard); openTalk(guard) } } : null)
+      setSpot('talk:guard', reach ? { x: society.guard.x, z: society.guard.z, radius: 2.8, priority: -1, text: guard.prompt, run: () => { talkingTo.current = null; talkWith.current = goStandBy(scooter.current, society.guard, null, collisions, stand); openTalk(guard) } } : null)
     }
   })
 

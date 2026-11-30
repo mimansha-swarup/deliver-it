@@ -19,6 +19,7 @@ export type Action =
   | 'mount'
   | 'interact'
   | 'interactAlt'
+  | 'driveStreet'
   | 'online'
   | 'accept'
   | 'decline'
@@ -42,6 +43,7 @@ export const ACTIONS: { id: Action; label: string; group: 'Riding' | 'On foot' |
   { id: 'mount', label: 'Get off or on the vehicle', group: 'On foot' },
   { id: 'interact', label: 'Use: pick up, ring, hand over, enter', group: 'On foot' },
   { id: 'interactAlt', label: 'Use the other thing, when two are in reach', group: 'On foot' },
+  { id: 'driveStreet', label: 'Drive a vehicle off the street, beside your own', group: 'On foot' },
   { id: 'online', label: 'Go online or offline', group: 'Work' },
   { id: 'accept', label: 'Accept an order', group: 'Work' },
   { id: 'decline', label: 'Decline an order', group: 'Work' },
@@ -64,6 +66,7 @@ export const DEFAULT_KEYS: Record<Action, string[]> = {
   mount: ['KeyF'],
   interact: ['KeyE'],
   interactAlt: ['KeyQ'],
+  driveStreet: ['KeyG'],
   online: ['KeyO'],
   accept: ['KeyY'],
   decline: ['KeyX'],

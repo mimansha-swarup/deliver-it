@@ -3209,7 +3209,7 @@ function stepDrivers(world: TrafficWorld, rider: ScooterState, dt: number) {
  */
 const BUNCH = { chance: 0.6, most: 4, gap: 5, gapNimble: 2.2, sideLanes: 1.3, awayShare: 0.3 }
 
-export const RAIL = { fullWithin: 120, fullUntil: 135, alwaysMargin: 8, settle: 1.5, carryMost: 0.25, fixFade: 0.2, every: 0.1, most: 0.25, look: 28, spawns: 6, patience: 3, stuck: 40 }
+export const RAIL = { fullWithin: 120, fullUntil: 135, alwaysMargin: 8, settle: 1.5, mustWithin: 25, carryMost: 0.25, fixFade: 0.2, every: 0.1, most: 0.25, look: 28, spawns: 6, patience: 3, stuck: 40 }
 /** Where a two-wheeler on rails goes to filter past standing traffic: between the lanes, or along the kerb. Sideways from its lane, in metres (left is positive). */
 const RAIL_LINES = [-1.5, 0.9]
 /** People further than `from` metres from the player are stepped `1 / every` times a second, and only walk along: no crossing, no stepping aside. */
@@ -3325,7 +3325,8 @@ function chooseModes(world: TrafficWorld, active: Vehicle[], at: { x: number; z:
     const distance = away[order[k]]
     // Still fading in where it was put out in view (`NEAR.fade`), it stays a stand-in: the near model has no fade.
     const fading = vehicle.fadeFrom !== undefined && world.railClock - vehicle.fadeFrom < NEAR.fade
-    const must = needsDriving(vehicle)
+    // Close to the rider it must drive properly at once, the pause notwithstanding: only those can be hit (`RAIL.mustWithin`).
+    const must = needsDriving(vehicle) || distance < RAIL.mustWithin
     // Each way, a vehicle goes over a little further out than it comes back (`alwaysWithin`, `alwaysMargin`;
     // `fullWithin`, `fullUntil`), and not again for `settle` seconds unless it must: at 40 m with no
     // margin, 45 vehicles in 10 s went back and forth on Hosur Road, each time changing model and place.
