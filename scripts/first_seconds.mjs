@@ -22,7 +22,7 @@ export async function run(page) {
       let last = 0
       await new Promise((done) => { const tick = (t) => { if (last) frames.push(t - last); last = t; if (performance.now() - lifted < ${AFTER * 1000}) requestAnimationFrame(tick); else done() }; requestAnimationFrame(tick) })
       const mark = (window.__deliverItLoad() ?? []).find((m) => m.label.startsWith('cover lifts'))
-      return JSON.stringify({ toLift: +((lifted - window.__pressed) / 1000).toFixed(2), fps: +(frames.length / ${AFTER}).toFixed(1), longest: Math.round(Math.max(...frames)), over50: frames.filter((f) => f > 50).length, cover: mark?.label })`)
+      return JSON.stringify({ toLift: +((lifted - window.__pressed) / 1000).toFixed(2), fps: +(frames.length / ${AFTER}).toFixed(1), longest: Math.round(Math.max(...frames)), over50: frames.filter((f) => f > 50).length, cover: mark?.label, timeline: (window.__deliverItLoad() ?? []).map((m) => (m.at / 1000).toFixed(2) + " " + m.label).join(" | ") })`)
     console.log(spot, out)
   }
 }
