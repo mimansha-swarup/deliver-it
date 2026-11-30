@@ -10,7 +10,7 @@ import type { HouseKit } from './houseKit'
 import { createPlasterMaterial, PLASTER_PHOTO, preparePlasterPhoto } from './plaster'
 import { addWeathering } from './weathering'
 import { createPosterAtlas } from './posters'
-import { COVERED_BUDGET, NEAR_BUDGET, setNearWaiting, setStreamWaiting, useLaunch } from '../game/launch'
+import { COVER_STREETS, NEAR_BUDGET, setNearWaiting, setStreamWaiting, useLaunch } from '../game/launch'
 
 /** `useFrame`, timed under its step for `?debug=2` (dev/frameTimes.ts). */
 const useFrame = timedFrame('world upkeep (streaming, culling, signs)')
@@ -120,15 +120,18 @@ export function HouseKitMesh({ kit }: { kit: HouseKit }) {
     const started = performance.now()
     // Squares right round the rider: a big share of the frame behind the loading screen, a small one once
     // riding; under the cover every square in reach gets a big share, and the cover waits for them all.
-    const covered = useLaunch.getState().covered
+    // Between the ride starting and the cover lifting, the streets round about too (`COVER_STREETS`).
+    const { covered } = useLaunch.getState()
+    const settling = covered && useGameStore.getState().started
     const urgentBudget = covered ? NEAR_BUDGET.loading : NEAR_BUDGET.riding
     let nearLeft = false
     let anyLeft = false
     for (const { key, x, z } of missing) {
-      const urgent = distanceTo(x, z) < CHUNK_SIZE * 1.5
-      if (performance.now() - started > (urgent ? urgentBudget : covered ? COVERED_BUDGET : BUILD_BUDGET)) {
+      const distance = distanceTo(x, z)
+      const urgent = distance < CHUNK_SIZE * 1.5
+      if (performance.now() - started > (urgent ? urgentBudget : settling && distance < COVER_STREETS.reach ? COVER_STREETS.budget : BUILD_BUDGET)) {
         nearLeft = missing.some((square) => !squares.has(square.key) && distanceTo(square.x, square.z) < CHUNK_SIZE * 1.5)
-        anyLeft = true
+        anyLeft = distance < COVER_STREETS.reach
         break
       }
       const shapes = kit.buildSquare(key)
@@ -149,7 +152,7 @@ export function HouseKitMesh({ kit }: { kit: HouseKit }) {
     }
 
     setNearWaiting('houseKit', nearLeft)
-    setStreamWaiting('houseKit', covered && anyLeft)
+    setStreamWaiting('houseKit', settling && anyLeft)
 
     // Show what's in reach, as ChunkedMesh does for the rest of the world.
     for (const { main, chajjas, stains, posters, fine } of squares.values()) {

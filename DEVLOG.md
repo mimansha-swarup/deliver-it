@@ -12402,3 +12402,48 @@ waves down a passing one.
 their brand colour and distance; a tap sets the waypoint to the road in front of the forecourt.
 Saved places are one of each kind (home, the nearest dark store, the nearest chai stall), not five
 chai stalls in a row.
+
+## 2026-11-30: Entry 283, the load back under the last one's, "[plan] used", and G at your own vehicle
+
+The review of #10 as merged: on a laptop on battery, 12.3 to 17.8 s from Explore to riding on the
+preview, against 6.2 and 8.5 s on production before the merge, nearly all of it under "Loading".
+
+**Is the planned city used?** The console now says so once: `[plan] used`, or `[plan] rejected:` and
+why: made from other code (both fingerprints given), not in within 1.5 s of the map, couldn't be
+read, or for another map (planBake.ts' `sayPlanUse`; `__deliverItPlanUse` for scripts). On the
+deployed preview, headless here, it's used: Netlify's build and the shipped file agree since 3ac0ddb.
+
+**What made "Loading" longer.** Entry 282 had every square in reach build at 40 ms a frame while the
+cover was up, and that began before the ride did: on top of the parts' building, out to the whole draw
+distance (520 m on High). Here the time from the parts built to the ride starting went from 0.7 s to
+1.6 s (3.1 s with the processor slowed to half). Now only between the ride starting and the cover
+lifting, and only within 160 m (`COVER_STREETS`, game/launch.ts); further squares stream in as they
+always have, and the cover waits only for those within 160 m.
+
+scripts/first_seconds.mjs now prints each stage's time from the press and whether the plan was used,
+and can slow the connection (`NET`, megabits a second), the processor (`CPU`) and the frame rate
+(`RAF=30`, as Chrome's Energy Saver on battery).
+
+Explore pressed at once, 27th Main, seconds from the press to each stage (local builds, headless,
+this laptop on battery):
+
+| | map read | plan | parts built | ride starts | cover lifts | first 2 s |
+| --- | --- | --- | --- | --- | --- | --- |
+| #9 (production before #10) | 0.47 | 4.84 | 8.38 | 9.02 | 11.08 | smooth |
+| main (#10 merged) | 0.31 | 3.10 | 6.36 | 8.05 | 8.95 | smooth |
+| now | 0.31 | 3.09 | 6.39 | 7.11 | 8.03 | smooth |
+| #9, processor at half speed | 0.45 | 9.6 | 15.6 | 17.2 | 19.2 | smooth |
+| main, processor at half speed | 0.55 | 6.1 | 11.9 | 15.3 | 16.6 | smooth |
+| now, processor at half speed | 0.50 | 6.1 | 11.8 | 13.4 | 15.3 | smooth |
+| #9, 30 frames a second | 0.30 | 4.8 | 8.3 | 9.0 | 11.1 | 30 FPS |
+| now, 30 frames a second | 0.32 | 3.1 | 6.5 | 7.1 | 8.0 | 30 FPS |
+
+Here, then, the load is quicker than #9's in every case. The review's 2x gap against production
+didn't show here in any of them; the console line will say on the laptop that measured it whether
+the planned city was used there.
+
+**G at your own vehicle.** "G · Drive" showed beside the vehicle the rider came on, but not beside
+their own left parked while they used another: the offer stopped at "Get on your scooter" and never
+looked for one off the street. It's split in two now (borrow.ts' `ownOffer` and `streetOffer`), and
+both show: F · Get on your scooter, G · Drive. And G (or F away from your own) takes the nearest:
+a car parked right beside the rider used to lose to a bike passing 5 m off, which got waved down.

@@ -47,19 +47,44 @@ export type PlanBake = {
 /** `?bakeplan`: plan these steps here (never from a planned result) and keep them to be saved, as `__deliverItPlanBake`. */
 export const BAKING = typeof location !== 'undefined' && new URLSearchParams(location.search).has('bakeplan')
 
+/**
+ * Why the planned city wasn't used, for `sayPlanUse`: set where it's turned down. Null while nothing has.
+ */
+let rejected: string | null = null
+
 /** The planned result, if there's one for this build and map. Fetched beside the map; null when there's none, it's stale, or it's being made. */
 export async function loadPlanBake(): Promise<PlanBake | null> {
-  if (BAKING) return null
+  if (BAKING) {
+    rejected = 'being made (?bakeplan)'
+    return null
+  }
   try {
     const bake = await fetchPackedJson<PlanBake>(PLAN_BAKE_URL)
     if (bake.hash !== __PLAN_HASH__) {
-      console.info(`[plan] the planned city (${PLAN_BAKE_URL}) was made from other rules or another map: planning it here. Run scripts/bake_plan.mjs to make it again.`)
+      rejected = `made from other code or another map (its fingerprint ${bake.hash}, this build's ${__PLAN_HASH__}): run scripts/bake_plan.mjs and build again`
       return null
     }
     return bake
-  } catch {
+  } catch (error) {
+    rejected = `couldn't be read (${error instanceof Error ? error.message : String(error)})`
     return null
   }
+}
+
+/** It came too late: it isn't waited for more than `BAKE_WAIT` ms after the map (mapData.ts). */
+export function bakeTooLate() {
+  rejected ??= `not in within ${BAKE_WAIT} ms of the map`
+}
+
+/**
+ * Says once, in the console, whether the planned city was used, and if not, why not: "[plan] used"
+ * or "[plan] rejected: …". Also kept as `__deliverItPlanUse`, for scripts. Called once planning starts.
+ */
+export function sayPlanUse(used: boolean, buildings: number, bake: PlanBake | null | undefined) {
+  if (!used && !rejected && bake) rejected = `for another map (${bake.mapBuildings} buildings, this map has ${buildings})`
+  const words = used ? 'used' : `rejected: ${rejected ?? 'not there'}`
+  console.info(`[plan] ${words}`)
+  ;(window as unknown as { __deliverItPlanUse?: string }).__deliverItPlanUse = words
 }
 
 /**
