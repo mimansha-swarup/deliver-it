@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { loadRapier } from '../physics/rapier'
 import { fetchPackedData } from './packedData'
 import { BASIS_PATH } from '../world/ktx2'
+import { BAKE_WAIT, loadPlanBake } from '../world/planBake'
 
 /**
  * Downloads everything the game needs, from the moment the title screen opens,
@@ -191,10 +192,15 @@ export function preloadGame(report: (progress: LoadProgress) => void): Promise<v
   // connection from the start put the map, and so everything, a few seconds later.
   const [mapEntry, ...rest] = GAME_FILES
   const mapFirst = Promise.all([fetchOne(mapEntry), ...EXTRA_DATA.map((url) => fetchPackedData(url).catch(() => new ArrayBuffer(0)))])
-  const afterMap = mapFirst.then(
-    () => undefined,
-    () => undefined,
-  )
+  // The planned city (world/planBake.ts) comes down beside the map, from the page opening, and the rest
+  // waits for both: planning starts with them, and on a first visit, with nothing in the browser's cache,
+  // sharing the line with the models put the planned city past the time worth waiting for it, and a new
+  // player planned the city on their own laptop, seconds slower. (Not past its wait, though: then the rest comes anyway.)
+  const planIn = loadPlanBake().catch(() => null)
+  const afterMap = Promise.all([
+    mapFirst.catch(() => undefined),
+    Promise.race([planIn, mapFirst.then(() => new Promise((done) => setTimeout(done, BAKE_WAIT.most)), () => undefined)]),
+  ]).then(() => undefined)
 
   // Then the texture decoder, the physics engine (needed only near the end of building), the models and textures.
   void afterMap.then(() => {
@@ -212,6 +218,8 @@ export function preloadGame(report: (progress: LoadProgress) => void): Promise<v
   // stretch, and "as one finished" waited for the page to notice. The last textures were arriving a
   // second after the plan was done, with the world waiting on them. Asked for together, they come
   // down while the page is busy, and are all there when it looks up.
+  // (Tried: after the physics engine, which planning stops for. At 5 Mbit/s that was half a second
+  // sooner, as everything has to come down anyway; at 20 it was 1.5 s later, the parts waiting on the models.)
   const others = afterMap.then(() => Promise.all(rest.map(fetchOne)))
 
   send()

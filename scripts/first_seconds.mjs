@@ -10,7 +10,8 @@
  *
  * NET=20 holds the connection to 20 megabits a second (and 20 ms each way), as a home connection
  * might be; CPU=2 makes the processor twice as slow, as a slower laptop's; RAF=30 gives the page 30
- * frames a second at most, as Chrome's Energy Saver does on battery.
+ * frames a second at most, as Chrome's Energy Saver does on battery; COLD=1 turns the browser's cache off;
+ * BLOCK=hsr-plan stops the planned city's file coming at all.
  */
 const BASE = process.env.BASE ?? 'http://localhost:4173'
 const SPOTS = (process.env.SPOTS ?? '27th-main,hosur-road').split(',')
@@ -31,9 +32,12 @@ const STAGES = [
 
 export async function run(page) {
   await page.send('Network.enable')
-  await page.send('Network.setCacheDisabled', { cacheDisabled: false })
+  // COLD=1: the cache off too, as DevTools' "Disable cache" (each run is a fresh profile, so a first visit anyway).
+  await page.send('Network.setCacheDisabled', { cacheDisabled: !!process.env.COLD })
   if (NET) await page.send('Network.emulateNetworkConditions', { offline: false, latency: 40, downloadThroughput: (NET * 1e6) / 8, uploadThroughput: (NET * 1e6) / 8 })
   if (CPU > 1) await page.throttle(CPU)
+  // BLOCK=hsr-plan: those files never come (to see the game plan the city itself).
+  if (process.env.BLOCK) await page.send('Network.setBlockedURLs', { urls: [`*${process.env.BLOCK}*`] })
   // Frames no closer together than 1/RAF of a second: the browser's own frames, every other one or so skipped.
   if (RAF) await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `{ const raf = window.requestAnimationFrame.bind(window); let last = 0; const queue = []; const pump = (t) => { if (t - last >= ${1000 / RAF} - 2) { last = t; const now = queue.splice(0); for (const f of now) f(t) } raf(pump) }; raf(pump); window.requestAnimationFrame = (f) => { queue.push(f); return queue.length }; window.cancelAnimationFrame = () => {} }` })
   for (const spot of SPOTS) {

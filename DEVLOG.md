@@ -12447,3 +12447,45 @@ their own left parked while they used another: the offer stopped at "Get on your
 looked for one off the street. It's split in two now (borrow.ts' `ownOffer` and `streetOffer`), and
 both show: F · Get on your scooter, G · Drive. And G (or F away from your own) takes the nearest:
 a car parked right beside the rider used to lose to a bike passing 5 m off, which got waved down.
+
+## 2026-11-30: Entry 284, the planned city on a first visit
+
+Testing #11 on a laptop: on a first visit, with nothing in the browser's cache, the console said
+"[plan] rejected: not in within 1500 ms of the map". The 1.9 MB file was still coming when the game
+stopped waiting for it, so a new player planned the city on their own laptop, the slow way. Later
+visits had it in the cache and said "[plan] used".
+
+- **It comes down from the page opening, beside the map** (game/preload.ts): the models and textures
+  wait for both, as planning starts with them and they aren't wanted until it's done. (The page's
+  `<link rel=preload>` already asked for it first thing; it then shared the line with everything else.)
+- **It's waited for as long as that's still quicker than planning here** (planBake.ts'
+  `waitForPlanBake`): up to 3.5 s after the map is read, about what planning those steps costs a slower
+  laptop. It gives up sooner only once the bytes so far, and how fast they've come, say it can't be in
+  by then. The reason, when it does, says how much had come and how fast.
+- **Half the size: 1.0 MB gzipped, 1.9 before** (5.8 MB as it is, 7.4). Its numbers are rounded: a
+  position in degrees to 7 places (about a centimetre), metres and radians to 3 (a millimetre). The
+  planning here rounds them the same way at the same steps (`roundPlan`, and infill's solids as they're
+  added), so the city is the same either way, to the last digit: `?check` gives the same checksums,
+  planned here (`?bakeplan`) and read from the file. Brotli would make it 0.7 MB, but the browser can't
+  unpack Brotli itself the way it unpacks gzip, and Netlify's own Brotli on the way was no smaller than
+  our gzip.
+- **Tried and taken out:** the physics engine before the models and textures, as planning stops for it
+  ("parked scooters and physics", 15 s at 5 Mbit/s). Half a second sooner at 5 Mbit/s, where
+  everything has to come down anyway; 1.5 s later at 20, the parts waiting on the models.
+
+First visit, the cache off (`COLD=1`), a fresh browser each time, Explore pressed as soon as it shows;
+local builds, the connection held to 20 and 5 Mbit/s (40 ms each way), this laptop on battery:
+
+| | the plan | 27th Main | Hosur Road |
+| --- | --- | --- | --- |
+| #11, 20 Mbit/s | used | 10.1 s | 9.9 s |
+| now, 20 Mbit/s | used | 9.2 s | 9.3 s |
+| #11, 5 Mbit/s | rejected: not in within 1500 ms | 24.6 s | 24.8 s |
+| now, 5 Mbit/s | used | 23.5 s | 23.5 s |
+
+At 5 Mbit/s the load is the download: about 13 MB, 21 s of it at that speed. The plan's 3 seconds
+saved go to waiting for the physics engine instead. With the file blocked (`BLOCK=hsr-plan`), the console says
+"[plan] rejected: couldn't be read" and the city is planned here, as before (9.4 s).
+
+Load times are to be judged on production, not on deploy previews: on the laptop that tested #11, every
+preview loaded about twice as slowly as production in the same session (#9's preview 14.8 s, production 6.9 s).

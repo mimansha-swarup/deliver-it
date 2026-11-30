@@ -102,7 +102,7 @@ import { fillEmptyPlots, type Infill } from './infillPlots'
 import { WarmAssets } from './WarmAssets'
 import { markLoad, startLaps } from '../dev/loadTimeline'
 import { runAhead } from './madeAhead'
-import { BAKING, bakeFits, keepBake, sayPlanUse, packBuildings, replaySolids, unpackBuildings } from './planBake'
+import { BAKING, bakeFits, keepBake, roundPlan, sayPlanUse, packBuildings, replaySolids, unpackBuildings } from './planBake'
 import { Hoardings } from './Hoardings'
 import { StiltParking } from './StiltParking'
 import { StreetLife } from './StreetLife'
@@ -282,6 +282,11 @@ function* buildWorld(data: MapData, holder: RapierHolder) {
     data.buildings.push(...unpackBuildings(baked.buildings, mapList))
   }
   const setback = baked ? baked.setback : setBuildingsBack({ ...data, roads: clearRoads }, clearIndex)
+  // Planned here: its numbers rounded as the planned result's are (planBake.ts' `roundPlan`), so the city is the same either way.
+  if (!baked) {
+    roundPlan(data.buildings)
+    roundPlan(setback.plots)
+  }
   worldSurface.report['buildings set back'] = setback.report
   lap(`building setback${baked ? ', planned ahead' : ''}: ${JSON.stringify(setback.report)}`)
   yield STEP
@@ -308,6 +313,7 @@ function* buildWorld(data: MapData, holder: RapierHolder) {
       fuel: FUEL_STATIONS,
       worship: data.worship,
     })
+    roundPlan(infill)
   }
   if (bakeBuildings) keepBake({ hash: __PLAN_HASH__, mapBuildings, buildings: packBuildings(bakeBuildings, mapList, mapRings), setback, groundFloorShops, infill })
   for (const shrine of infill.shrines) if (!data.worship.includes(shrine)) data.worship.push(shrine)
