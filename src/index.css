@@ -6034,3 +6034,13 @@ body,
   font-variant-numeric: tabular-nums;
   transform: translateX(-50%);
 }
+
+/* A bunk's brand colour in the phone's Petrol list (phoneApps.tsx' Maps). */
+.app-fuel-swatch {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 4px;
+  border-radius: 50%;
+  vertical-align: middle;
+}

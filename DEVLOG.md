@@ -12361,3 +12361,44 @@ Not done, or not as asked:
 - The planned city has to be made again (scripts/bake_plan.mjs) whenever its fingerprint changes,
   World.tsx included. Forgotten, nothing breaks: the load is just 2 s longer.
 - The mechanic doesn't crouch (people here have no such pose): he works standing.
+
+## 2026-11-30: Entry 282, a smooth start, F and G side by side, petrol on the phone
+
+The review of #10, on a laptop on battery: 9.7 s to load, then about 2 s at 9 to 14 frames a second,
+with a 450 ms frame, while the controls were already live. A smooth start beats a cover that lifts a
+second sooner.
+
+**The cover waits for a smooth game** (ui/LoadingScreen.tsx's `SETTLE`). It lifts once the last half
+second has run at 30 frames a second or better, with no frame over 70 ms, the streets in reach all
+built and the automatic resolution settled; never sooner than half a second and never later than two
+seconds after the ride starts. 30 is what a laptop saving its battery is held to.
+- **Everything in reach builds behind it.** The streamed parts and the house kit used to build the
+  squares right round the rider behind the cover and the rest at a small share of each frame once
+  riding: that rest was the first seconds' slow frames. While covered, every square in reach now
+  gets a big share (`COVERED_BUDGET`, 40 ms), and each part says when it has some left
+  (`setStreamWaiting`, game/launch.ts), which the cover waits for.
+- **The traffic runs from the ride's start.** It was held where it was put until the cover went, so
+  its first steps (every vehicle near the rider taking to the road properly) landed in the first
+  frames of riding. They're behind the cover now.
+
+scripts/first_seconds.mjs measures the load and the frames of the first two seconds after the cover lifts.
+
+| Explore pressed at once, here (headless, on battery) | before | now |
+| --- | --- | --- |
+| 27th Main, to the cover lifting | 7.7, 8.0 s | 8.9, 9.0 s |
+| 27th Main, first 2 s: frames a second, longest frame | 57, 33 ms | 60, 17 ms |
+| Hosur Road, to the cover lifting | 7.1, 7.1 s | 8.9, 9.3, 9.4, 9.5 s |
+| Hosur Road, first 2 s: frames a second, longest frame | 51 to 52, 50 to 67 ms | 60, 17 ms |
+
+The load to riding is a second longer, and the first seconds are smooth. One Hosur Road run in six
+took 15.9 s, the laptop busy elsewhere for a moment; it didn't come again in four more.
+
+**F and G side by side.** Beside their own vehicle with one off the street in reach too, the rider
+was offered only "F · Get on". Now both show: F · Get on (their own) and G · Drive (the other), a new
+key (`driveStreet`, rebindable). G does what F does away from their own: drives a parked one, or
+waves down a passing one.
+
+**Petrol on the phone.** The phone's Maps app has the Petrol list too: the six nearest bunks, with
+their brand colour and distance; a tap sets the waypoint to the road in front of the forecourt.
+Saved places are one of each kind (home, the nearest dark store, the nearest chai stall), not five
+chai stalls in a row.

@@ -30,6 +30,7 @@ import { RJ_NAME, useOnAir } from '../audio/rj'
 import { currentGoal, FAMILY_THREAD, FUND_GOALS, useFamily } from '../game/family'
 import { energyOf, fillPrice, fuelLevel, serviceState, UPKEEP, useUpkeep } from '../game/upkeep'
 import { DEBUG_SAVE } from '../game/saveKeys'
+import { mapPlaces } from '../game/mapMarkers'
 import { DebugPanel } from './DebugPanel'
 
 /*
@@ -489,7 +490,14 @@ function MessagesApp({ nav }: { nav: PhoneNav }) {
 }
 
 
-/** Maps: the full map, and places to go: home, the dark stores, chai stalls, nearest first. */
+/**
+ * Maps: the full map; saved places, one of each kind (home, the nearest dark store, the nearest
+ * chai stall: it listed every stall in a row); and Petrol, the six nearest bunks. A tap on any
+ * sets the waypoint there (not during an order, whose route the map follows).
+ */
+/** How many bunks the phone's Petrol list shows, nearest first. */
+const FUEL_LISTED_ON_PHONE = 6
+
 function MapsApp({ nav }: { nav: PhoneNav }) {
   const home = useGameStore((state) => state.home)
   const stores = useGameStore((state) => state.planner?.stores ?? [])
@@ -508,11 +516,15 @@ function MapsApp({ nav }: { nav: PhoneNav }) {
     const metres = Math.hypot(x - livePlayer.x, z - livePlayer.z)
     return metres >= 1000 ? `${(metres / 1000).toFixed(1)} km` : `${Math.round(metres / 10) * 10} m`
   }
+  const nearestStore = byDistance(stores)[0]
+  const nearestChai = byDistance(chai)[0]
   const places = [
     ...(home ? [{ x: home.x, z: home.z, name: 'Home', kind: 'home' }] : []),
-    ...byDistance(stores).slice(0, 3).map((store) => ({ x: store.x, z: store.z, name: DARK_STORE_NAME, kind: 'store' })),
-    ...byDistance(chai).slice(0, 5).map((stall) => ({ ...stall, kind: 'chai' })),
+    ...(nearestStore ? [{ x: nearestStore.x, z: nearestStore.z, name: DARK_STORE_NAME, kind: 'store' }] : []),
+    ...(nearestChai ? [{ ...nearestChai, kind: 'chai' }] : []),
   ]
+  // The bunks (as the full map has them): the six nearest, to the road in front of each forecourt.
+  const fuel = byDistance(mapPlaces.fuel).slice(0, FUEL_LISTED_ON_PHONE)
   return (
     <div className="app">
       <AppBar title="Maps" nav={nav} />
@@ -528,9 +540,26 @@ function MapsApp({ nav }: { nav: PhoneNav }) {
                 <button type="button" disabled={hasOrder} onClick={() => goTo(place.x, place.z)}>
                   <span>
                     {place.name}
-                    <small>{place.kind === 'home' ? `Sleep here (${keyFor('sleep')})` : place.kind === 'store' ? 'Pickups and the Garage' : 'Chai break'}</small>
+                    <small>{place.kind === 'home' ? `Sleep here (${keyFor('sleep')})` : place.kind === 'store' ? 'Nearest · pickups and the Garage' : 'Nearest · chai break'}</small>
                   </span>
                   <span className="app-list-right">{far(place.x, place.z)}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+        <section className="app-card">
+          <p className="app-card-title">Petrol {hasOrder && <small>· routes are off during an order</small>}</p>
+          <ul className="app-list">
+            {fuel.length === 0 && <li className="app-muted">No petrol bunks on the map</li>}
+            {fuel.map((stop) => (
+              <li key={`${stop.x},${stop.z}`}>
+                <button type="button" disabled={hasOrder} onClick={() => goTo(stop.roadX, stop.roadZ)}>
+                  <span>
+                    <span className="app-fuel-swatch" style={{ background: stop.color }} aria-hidden="true" /> {stop.name}
+                    <small>Petrol bunk</small>
+                  </span>
+                  <span className="app-list-right">{far(stop.x, stop.z)}</span>
                 </button>
               </li>
             ))}
