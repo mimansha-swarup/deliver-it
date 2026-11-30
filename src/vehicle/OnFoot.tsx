@@ -1,6 +1,6 @@
 import { useEffect, useRef, type RefObject } from 'react'
 import { timedFrame } from '../dev/frameTimes'
-import { borrow, driveOffer, followWanted } from '../game/borrow'
+import { borrow, driveOffer, followWanted, ownOffer, streetOffer } from '../game/borrow'
 import { useGameStore } from '../game/gameStore'
 import { isNearInterest, spotsInReach } from '../game/interact'
 import { isKey } from '../game/keyBindings'
@@ -88,11 +88,13 @@ export function OnFoot({ scooter, collisions, deckCollisions }: { scooter: RefOb
     else if (afoot && isBesideVehicle(state)) {
       setPrompt('mount', { action: 'mount', text: name, priority: 1 })
       // A vehicle off the street in reach too: F stays their own, and the other is offered on its own key (G), shown beside.
-      const offer = !liveRoom.kind ? driveOffer(state) : null
-      if (offer && !offer.text.includes('your')) street = offer
+      if (!liveRoom.kind) street = streetOffer(state)
     } else {
-      // "F · Drive" by any vehicle on the street while the setting is on; "F · Get on your scooter" back at their own.
-      const offer = afoot && !liveRoom.kind ? driveOffer(state) : null
+      // "F · Get on your scooter" back at their own, left parked while they used another, with "G · Drive"
+      // beside it for one off the street in reach too; away from it, "F · Drive" by any vehicle on the street.
+      const own = afoot && !liveRoom.kind ? ownOffer(state) : null
+      const offer = own ?? (afoot && !liveRoom.kind ? streetOffer(state) : null)
+      if (own) street = streetOffer(state)
       setPrompt('mount', offer ? { action: 'mount', text: offer.text, priority: 1 } : null)
     }
     setPrompt('driveStreet', street ? { action: 'driveStreet', text: street.text, run: street.run, priority: 1.5 } : null)

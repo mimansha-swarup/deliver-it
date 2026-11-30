@@ -143,11 +143,23 @@ function endBorrowing() {
 
 /** What F would do for a rider on foot at their place now, away from the vehicle they came on. */
 export function driveOffer(state: ScooterState): { text: string; run: () => void } | null {
+  return ownOffer(state) ?? streetOffer(state)
+}
+
+/** Back on their own vehicle, left parked while they used another, when they're beside it; or null. */
+export function ownOffer(state: ScooterState): { text: string; run: () => void } | null {
   const { rider } = state
-  if (borrow.own && Math.hypot(rider.x - borrow.own.x, rider.z - borrow.own.z) < FOOT.reach + 0.8) {
-    const own = VEHICLES[useGameStore.getState().vehicleId] ?? VEHICLES.scooter
-    return { text: `${own.size.cab ? 'Get in' : 'Get on'} your ${own.id === 'scooter' ? 'scooter' : own.name}`, run: () => backToOwn(state) }
-  }
+  if (!borrow.own || Math.hypot(rider.x - borrow.own.x, rider.z - borrow.own.z) >= FOOT.reach + 0.8) return null
+  const own = VEHICLES[useGameStore.getState().vehicleId] ?? VEHICLES.scooter
+  return { text: `${own.size.cab ? 'Get in' : 'Get on'} your ${own.id === 'scooter' ? 'scooter' : own.name}`, run: () => backToOwn(state) }
+}
+
+/**
+ * A vehicle off the street in reach ("Use any vehicle"): the one they waved down, a passing one to wave
+ * down, or a parked one to drive; or null. Beside their own vehicle, it's offered on its own key (G).
+ */
+export function streetOffer(state: ScooterState): { text: string; run: () => void } | null {
+  const { rider } = state
   if (!borrow.world || !canUseAnyVehicle()) return null
   const world = borrow.world
   // The one they waved down, standing empty for them: got into from where they stand (`WANTED_REACH`),
@@ -156,10 +168,17 @@ export function driveOffer(state: ScooterState): { text: string; run: () => void
   if (wanted && wanted.taken === 'empty' && wanted.lane !== -1 && sideGap(wanted, rider.x, rider.z) < WANTED_REACH) {
     return { text: CLASS_OF[wanted.kind] === 'twoWheeler' ? 'Get on' : 'Get in', run: () => takeVehicle(state, wanted) }
   }
-  const vehicle = vehicleNear(world, rider.x, rider.z, HAIL_REACH, borrow.count)
-  // Or one parked: a scooter standing loose, or a car or bike in the rows along the kerb.
-  const parked = vehicle ? null : parkedNear(world, rider.x, rider.z, PARKED_REACH)
-  const kerbside = vehicle || parked ? null : kerbsideNear(rider.x, rider.z)
+  // The nearest: one on the road (stopped empty, or to wave down), or one parked: a scooter standing
+  // loose, or a car or bike in the rows along the kerb. (A passing one used to win over a parked car
+  // right beside the rider.)
+  const onRoad = vehicleNear(world, rider.x, rider.z, HAIL_REACH, borrow.count)
+  const looseOne = parkedNear(world, rider.x, rider.z, PARKED_REACH)
+  const kerbOne = looseOne ? null : kerbsideNear(rider.x, rider.z)
+  const parkedGap = looseOne ? Math.hypot(looseOne.x - rider.x, looseOne.z - rider.z) : kerbOne ? Math.hypot(kerbOne.x - rider.x, kerbOne.z - rider.z) - (kerbOne.car ? KERB_REACH.car : KERB_REACH.bike) : Infinity
+  const roadWins = onRoad !== null && (onRoad.taken === 'empty' || sideGap(onRoad, rider.x, rider.z) < parkedGap)
+  const vehicle = roadWins ? onRoad : null
+  const parked = roadWins ? null : looseOne
+  const kerbside = roadWins ? null : kerbOne
   if (!vehicle && !parked && !kerbside) return null
   return {
     text: 'Drive',

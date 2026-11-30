@@ -102,7 +102,7 @@ import { fillEmptyPlots, type Infill } from './infillPlots'
 import { WarmAssets } from './WarmAssets'
 import { markLoad, startLaps } from '../dev/loadTimeline'
 import { runAhead } from './madeAhead'
-import { BAKING, bakeFits, keepBake, packBuildings, replaySolids, unpackBuildings } from './planBake'
+import { BAKING, bakeFits, keepBake, sayPlanUse, packBuildings, replaySolids, unpackBuildings } from './planBake'
 import { Hoardings } from './Hoardings'
 import { StiltParking } from './StiltParking'
 import { StreetLife } from './StreetLife'
@@ -273,6 +273,7 @@ function* buildWorld(data: MapData, holder: RapierHolder) {
   const flyoverDecks = planFlyoverDecks(data)
   // Planned ahead and shipped with the game, when it fits (planBake.ts): the setback, the shops and the infill.
   const baked = bakeFits(data.bake, data.buildings) ? data.bake : null
+  sayPlanUse(baked !== null, data.buildings.length, data.bake)
   const mapBuildings = data.buildings.length
   const mapList = baked || BAKING ? data.buildings.slice() : []
   const mapRings = BAKING ? data.buildings.map((building) => building.geometry.coordinates[0]) : []

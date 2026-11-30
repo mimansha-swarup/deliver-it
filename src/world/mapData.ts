@@ -1,5 +1,5 @@
 import { markLoad } from '../dev/loadTimeline'
-import { BAKE_WAIT, loadPlanBake, type PlanBake } from './planBake'
+import { BAKE_WAIT, bakeTooLate, loadPlanBake, type PlanBake } from './planBake'
 import { fetchPackedData, fetchPackedJson } from '../game/packedData'
 import { waitForPreloadedMap } from '../game/preload'
 import { classifyBuildings, type BuildingKind } from './buildingKinds'
@@ -209,7 +209,10 @@ async function fetchMapData(): Promise<MapData> {
   data.barriers = cutOutRestricted(await barriers, data.restricted)
   data.transit = await transit
   // The planned city is waited for a little at most (`BAKE_WAIT`): later than that, it's quicker to plan here.
-  data.bake = await Promise.race([bake, new Promise<null>((done) => setTimeout(() => done(null), BAKE_WAIT))])
+  data.bake = await Promise.race([bake, new Promise<null>((done) => setTimeout(() => {
+    bakeTooLate()
+    done(null)
+  }, BAKE_WAIT))])
   markLoad(data.bake ? 'map read, with the planned city' : 'map read')
 
   const buildingKinds: Partial<Record<BuildingKind, number>> = {}
