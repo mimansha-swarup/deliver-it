@@ -73,10 +73,26 @@ type Launch = {
    * until the frame rate has settled (LoadingScreen.tsx). The rider's controls are held meanwhile.
    */
   covered: boolean
+  /** Streamed parts with squares still to build in reach, under the cover (`setStreamWaiting`). */
+  streamWaiting: string[]
 }
 
 /** How far along getting from the title screen to riding is. Nothing here is saved. */
-export const useLaunch = create<Launch>(() => ({ requested: false, curtainDrawn: false, planned: false, built: [], nearWaiting: [], warmed: false, covered: true }))
+export const useLaunch = create<Launch>(() => ({ requested: false, curtainDrawn: false, planned: false, built: [], nearWaiting: [], streamWaiting: [], warmed: false, covered: true }))
+
+/**
+ * A streamed part says whether it still has squares to build within its reach of the rider, while the
+ * cover is up (`streamWaiting`): the cover stays until they're all built (ui/LoadingScreen.tsx), so the
+ * streets round about aren't still being built, at a frame's small share, in the first seconds of riding.
+ */
+export function setStreamWaiting(id: string, waiting: boolean) {
+  const { streamWaiting } = useLaunch.getState()
+  if (waiting === streamWaiting.includes(id)) return
+  useLaunch.setState({ streamWaiting: waiting ? [...streamWaiting, id] : streamWaiting.filter((other) => other !== id) })
+}
+
+/** Milliseconds a frame may spend on any squares while the cover is up, the ride started or not. */
+export const COVERED_BUDGET = 40
 
 /** A streamed part says whether it's still building squares around the rider (see `nearWaiting`). */
 export function setNearWaiting(id: string, waiting: boolean) {

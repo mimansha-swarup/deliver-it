@@ -12,7 +12,6 @@ import { useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from 'rea
 import { useGLTF } from '@react-three/drei'
 import { liveTime } from '../game/slowMotion'
 import { useThree } from '@react-three/fiber'
-import { useLaunch } from '../game/launch'
 import { timed, timedFrame } from '../dev/frameTimes'
 import { JunctionWatch } from './JunctionWatch'
 import * as THREE from 'three'
@@ -1470,9 +1469,10 @@ export function Traffic({
     lampUniforms.uLampNight.value = liveSky.look.night
     // Slowed with the rider's own vehicle for the moment after a crash (game/slowMotion.ts).
     const walkers = Math.round(pedestrians * peopleShare(liveSky.hours))
-    // Under the loading cover the traffic is put out once and then held as it stands, so the player
-    // first sees it where it was placed round them, not seconds later and driven off.
-    if (needsSeeding(world, rider) || !useLaunch.getState().covered) timed('traffic AI', () => stepTraffic(world, rider, vehicles, walkers, Math.min(delta, MAX_STEP) * liveTime.scale, nearVehicles, detail + LOD_MARGIN + ALWAYS_SLACK))
+    // Under the loading cover the traffic is put out once and then held as it stands until the ride
+    // starts, so the player first sees it about where it was placed round them; from then on it runs,
+    // its first steps (vehicles taking to the road properly) behind the cover while it settles.
+    if (needsSeeding(world, rider) || useGameStore.getState().started) timed('traffic AI', () => stepTraffic(world, rider, vehicles, walkers, Math.min(delta, MAX_STEP) * liveTime.scale, nearVehicles, detail + LOD_MARGIN + ALWAYS_SLACK))
     railClock.value = world.railClock
     // The player's horn is heard by people in the road; and what people make of the riding is said (people/reactions.ts).
     if (liveHorn.at !== heardHorn.current) {

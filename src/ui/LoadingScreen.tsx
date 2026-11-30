@@ -61,15 +61,15 @@ function Bar({ share, busy = false }: { share: number; busy?: boolean }) {
  */
 /**
  * The loading screen stays whole after the ride has started until the game is running smoothly
- * behind it: the average over the last second is at least `fps` frames a second with no frame
- * longer than `hitch` ms in it. Never less than `least` ms, and never more than `longest`: half a
- * second after the scene is ready it lifts whatever the frame rate (it was two seconds: for the
- * load's 8; a laptop on battery, held to 30 frames a second, waited the whole of them every time) (on a laptop saving its
- * battery, where the browser holds everything to 30 frames a second, it waited its full five).
- * It also waits for the automatic resolution to settle. `fps` is 55: about a second at 55 frames a second or better, as a 60 Hz screen at its best gives 59 or 60.
+ * behind it: the last `window` ms at `fps` frames a second or better, with no frame longer than
+ * `hitch` ms, the streets in reach all built (`streamWaiting`) and the automatic resolution settled.
+ * Never less than `least` ms, and never more than `longest`: two seconds after the ride starts it
+ * lifts whatever. A smooth start beats a cover that lifts a second sooner: lifted after half a
+ * second whatever (for an 8 s load), the first two seconds ran at 9 to 14 frames a second, with a
+ * 450 ms frame, controls live. 30 frames a second is what a laptop saving its battery is held to.
  * The rider's controls are held until it goes (`useLaunch`'s `covered`), so nobody rides blind.
  */
-const SETTLE = { fps: 55, hitch: 50, least: 500, longest: 500 }
+const SETTLE = { fps: 30, window: 500, hitch: 70, least: 500, longest: 2000 }
 
 export function LoadingScreen({ onGone }: { onGone: () => void }) {
   const loading = useGameStore((state) => state.loading)
@@ -138,14 +138,16 @@ export function LoadingScreen({ onGone }: { onGone: () => void }) {
     const frames: number[] = []
     let id = requestAnimationFrame(function watch(now) {
       frames.push(now)
-      while (frames.length > 0 && frames[0] < now - 1000) frames.shift()
+      while (frames.length > 0 && frames[0] < now - SETTLE.window) frames.shift()
       const waited = now - began
       let longest = 0
       for (let i = 1; i < frames.length; i++) longest = Math.max(longest, frames[i] - frames[i - 1])
-      // And the automatic resolution has made up its mind (game/resolution.ts): its steps freeze a frame or two each.
-      const smooth = waited >= SETTLE.least && frames.length >= SETTLE.fps && longest <= SETTLE.hitch && liveScaler.content
+      // The streets in reach built, and the automatic resolution has made up its mind (game/resolution.ts): its steps freeze a frame or two each.
+      const built = useLaunch.getState().streamWaiting.length === 0
+      const rate = (frames.length * 1000) / SETTLE.window
+      const smooth = waited >= SETTLE.least && rate >= SETTLE.fps && longest <= SETTLE.hitch && built && liveScaler.content
       if (smooth || waited >= SETTLE.longest) {
-        markLoad(`cover lifts: ${frames.length} FPS over the last second, after ${(waited / 1000).toFixed(1)} s${smooth ? '' : ' (gave up waiting)'}`)
+        markLoad(`cover lifts: ${Math.round(rate)} FPS over the last ${SETTLE.window} ms, the longest frame ${Math.round(longest)} ms${built ? '' : ', streets still building'}, after ${(waited / 1000).toFixed(1)} s${smooth ? '' : ' (gave up waiting)'}`)
         useLaunch.setState({ covered: false })
         setLeaving(true)
       } else id = requestAnimationFrame(watch)

@@ -80,15 +80,22 @@ export function OnFoot({ scooter, collisions, deckCollisions }: { scooter: RefOb
     const afoot = isAfoot(state)
     const name = liveVehicle.spec.size.cab ? 'Get in' : 'Get on'
     const stopped = state.rider.phase === 'on' && state.crashLeft === 0 && getTravelSpeed(state) < 0.6
+    // A vehicle off the street, offered on its own key (G) beside "F · Get on" when their own is in reach too.
+    let street: { text: string; run: () => void } | null = null
     // Off: stopped near something to walk to. On: beside the vehicle.
     if (stopped && isNearInterest(state.x, state.z)) setPrompt('mount', { action: 'mount', text: liveVehicle.spec.size.cab ? 'Get out' : 'Get off', priority: 1 })
     else if (stopped && borrow.vehicle) setPrompt('mount', { action: 'mount', text: 'Get out', priority: 1 })
-    else if (afoot && isBesideVehicle(state)) setPrompt('mount', { action: 'mount', text: name, priority: 1 })
-    else {
+    else if (afoot && isBesideVehicle(state)) {
+      setPrompt('mount', { action: 'mount', text: name, priority: 1 })
+      // A vehicle off the street in reach too: F stays their own, and the other is offered on its own key (G), shown beside.
+      const offer = !liveRoom.kind ? driveOffer(state) : null
+      if (offer && !offer.text.includes('your')) street = offer
+    } else {
       // "F · Drive" by any vehicle on the street while the setting is on; "F · Get on your scooter" back at their own.
       const offer = afoot && !liveRoom.kind ? driveOffer(state) : null
       setPrompt('mount', offer ? { action: 'mount', text: offer.text, priority: 1 } : null)
     }
+    setPrompt('driveStreet', street ? { action: 'driveStreet', text: street.text, run: street.run, priority: 1.5 } : null)
     followWanted(state)
 
     const [spot, other] = state.rider.phase === 'afoot' && !liveRoom.frozen ? spotsInReach(state.rider.x, state.rider.z, liveRoom.kind) : NOTHING_IN_REACH
